@@ -487,40 +487,44 @@ pub fn validate_arc(doc: &ArcDocument, arc_file: &Path) -> Result<ValidatedArcCo
 
     // Validate icon exists & is genuinely a Windows ICO file (magic header 00 00 01 00)
     let resolved_icon = if let Some((s, sp)) = &icon {
-        let Some(p) = resolve_confined_rel(&base_dir, s) else {
-            bag.push(AeroError::new(
-                "E822",
-                ErrorCategory::Build,
-                sp.clone(),
-                format!("Icon path '{}' escapes the project directory or uses an absolute/UNC path.", s),
-                "Use a relative path inside the project directory.",
-            ));
-            None
-        } else if !p.is_file() {
-            bag.push(AeroError::new(
-                "E818",
-                ErrorCategory::Build,
-                sp.clone(),
-                format!("Icon file '{}' does not exist.", p.display()),
-                "Provide a valid path to an existing .ico file.",
-            ));
-            None
-        } else {
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            let valid_magic = fs::read(&p)
-                .map(|b| b.len() >= 6 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0)
-                .unwrap_or(false);
-            if ext != "ico" || !valid_magic {
+        match resolve_confined_rel(&base_dir, s) {
+            None => {
                 bag.push(AeroError::new(
-                    "E819",
+                    "E822",
                     ErrorCategory::Build,
                     sp.clone(),
-                    format!("File '{}' is not a valid Windows .ico icon.", p.display()),
-                    "Convert your icon to genuine Windows ICO format (header 00 00 01 00).",
+                    format!("Icon path '{}' escapes the project directory or uses an absolute/UNC path.", s),
+                    "Use a relative path inside the project directory.",
                 ));
                 None
-            } else {
-                Some(p)
+            }
+            Some(p) if !p.is_file() => {
+                bag.push(AeroError::new(
+                    "E818",
+                    ErrorCategory::Build,
+                    sp.clone(),
+                    format!("Icon file '{}' does not exist.", p.display()),
+                    "Provide a valid path to an existing .ico file.",
+                ));
+                None
+            }
+            Some(p) => {
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                let valid_magic = fs::read(&p)
+                    .map(|b| b.len() >= 6 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0)
+                    .unwrap_or(false);
+                if ext != "ico" || !valid_magic {
+                    bag.push(AeroError::new(
+                        "E819",
+                        ErrorCategory::Build,
+                        sp.clone(),
+                        format!("File '{}' is not a valid Windows .ico icon.", p.display()),
+                        "Convert your icon to genuine Windows ICO format (header 00 00 01 00).",
+                    ));
+                    None
+                } else {
+                    Some(p)
+                }
             }
         }
     } else {
