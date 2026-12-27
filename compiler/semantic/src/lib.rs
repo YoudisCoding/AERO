@@ -1464,7 +1464,7 @@ impl SemanticAnalyzer {
                     }
                     Type::Enum(ename) => {
                         if let Some(info) = self.enums.get(&ename) {
-                            if !info.variants.iter().any(|(v, _)| v == field) {
+                            if !info.variants.iter().any(|v| v == field) {
                                 self.diagnostics.push(AeroError::new(
                                     "E316",
                                     ErrorCategory::Type,
