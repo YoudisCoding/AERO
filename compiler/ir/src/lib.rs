@@ -475,12 +475,27 @@ impl IrLowerer {
     ) -> Result<(), AeroError> {
         match stmt {
             Stmt::SetDecl { name, ty, value, .. } => {
-                let (mut val_reg, val_ty) = self.lower_expr(value, mod_id, aliases, fb)?;
-                let target_ty = if let Some(te) = ty {
-                    self.resolve_type_expr_simple(te, mod_id)
+                let explicit_ty = ty.as_ref().map(|te| self.resolve_type_expr_simple(te, mod_id));
+                let (mut val_reg, val_ty) = if let (Some(Type::Array(ref elem_ty)), Expr::ArrayLit { elements, .. }) = (&explicit_ty, value) {
+                    let mut lowered = Vec::with_capacity(elements.len());
+                    for e in elements {
+                        lowered.push(self.lower_expr(e, mod_id, aliases, fb)?);
+                    }
+                    let len_reg = fb.fresh_vreg();
+                    fb.emit(IrInst::ConstInt { dst: len_reg, ty: Type::Int64, value: lowered.len() as i64 });
+                    let arr_reg = fb.fresh_vreg();
+                    fb.emit(IrInst::ArrayNew { dst: arr_reg, elem_ty: (**elem_ty).clone(), len: len_reg });
+                    for (i, (vreg, vty)) in lowered.into_iter().enumerate() {
+                        let idx_reg = fb.fresh_vreg();
+                        fb.emit(IrInst::ConstInt { dst: idx_reg, ty: Type::Int64, value: i as i64 });
+                        let vc = self.emit_cast_if_needed(vreg, &vty, elem_ty, fb);
+                        fb.emit(IrInst::ArraySet { arr: arr_reg, index: idx_reg, val: vc, elem_ty: (**elem_ty).clone() });
+                    }
+                    (arr_reg, Type::Array(elem_ty.clone()))
                 } else {
-                    val_ty.clone()
+                    self.lower_expr(value, mod_id, aliases, fb)?
                 };
+                let target_ty = explicit_ty.unwrap_or_else(|| val_ty.clone());
                 if let Type::Optional(ref inner_ty) = target_ty {
                     if !matches!(val_ty, Type::Optional(_)) {
                         let opt_ptr = fb.fresh_vreg();

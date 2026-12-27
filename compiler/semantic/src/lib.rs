@@ -693,9 +693,25 @@ impl SemanticAnalyzer {
     ) {
         match stmt {
             Stmt::SetDecl { name, is_const, ty, value, span } => {
-                let val_ty = self.check_expr(value, mod_id, scopes, *in_unsafe);
-                let final_ty = if let Some(explicit) = ty {
-                    let resolved = self.resolve_type_expr(explicit, mod_id, span);
+                let explicit_ty = ty.as_ref().map(|t| self.resolve_type_expr(t, mod_id, span));
+                let val_ty = if let (Some(Type::Array(expected_elem)), Expr::ArrayLit { elements, .. }) = (&explicit_ty, value) {
+                    for el in elements {
+                        let et = self.check_expr(el, mod_id, scopes, *in_unsafe);
+                        if et != Type::Unknown && !expected_elem.is_assignable_from(&et) {
+                            self.diagnostics.push(AeroError::new(
+                                "E301",
+                                ErrorCategory::Type,
+                                el.span(),
+                                format!("Array literal element type mismatch: expected '{}', found '{}'.", expected_elem, et),
+                                format!("Ensure all elements are assignable to '{}'.", expected_elem),
+                            ));
+                        }
+                    }
+                    Type::Array(expected_elem.clone())
+                } else {
+                    self.check_expr(value, mod_id, scopes, *in_unsafe)
+                };
+                let final_ty = if let Some(resolved) = explicit_ty {
                     if !resolved.is_assignable_from(&val_ty) && val_ty != Type::Unknown {
                         self.diagnostics.push(AeroError::new(
                             "E301",
