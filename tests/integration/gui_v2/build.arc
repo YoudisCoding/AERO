@@ -1,0 +1,6 @@
+source = "main.ar"
+output = "build/GuiV2.exe"
+file_type = "exe"
+mode = "gui"
+optimization = "release"
+target = "x86_64-pc-windows-msvc"

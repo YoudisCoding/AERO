@@ -1,0 +1,279 @@
+// ============================================================================
+// AERO-OS v0.4 HD — Smooth Frutiger Aero First-Boot Setup Wizard & Lock Screen
+// Anti-Aliased Segoe UI Typography + High-Res 88x112 Green Glass Mascot!
+// ============================================================================
+
+use cpu
+module memory = connect("memory.ar")
+module gfx = connect("gfx.ar")
+module mascot = connect("mascot.ar")
+module input = connect("input.ar")
+module ramfs = connect("ramfs.ar")
+
+const PROF_DONE: uint64      = 0x100200
+const PROF_HAS_PASS: uint64  = 0x100201
+const PROF_USAGE: uint64     = 0x100202
+const PROF_UNAME_LEN: uint64 = 0x100203
+const PROF_PASS_LEN: uint64  = 0x100204
+const PROF_UNAME_BUF: uint64 = 0x100210
+const PROF_PASS_BUF: uint64  = 0x100230
+const LOCK_INPUT_BUF: uint64 = 0x100250
+
+export fn prof_uname_ptr() -> uint64 { return PROF_UNAME_BUF }
+export fn prof_uname_len() -> uint64 { return peek8(PROF_UNAME_LEN) as uint64 }
+export fn prof_has_pass() -> bool { return peek8(PROF_HAS_PASS) != 0 }
+export fn prof_usage() -> uint8 { return peek8(PROF_USAGE) }
+
+export fn prof_usage_label(mode: uint8) -> string {
+    if mode == 0 { return "Kodlama ve AERO Geliştirme" }
+    if mode == 1 { return "Web Gezinme ve Günlük Kullanım" }
+    if mode == 2 { return "Müzik, Medya ve Yüksek Performans" }
+    return "Sistem ve Ağ Yönetimi"
+}
+
+fn pt_in(px: int32, py: int32, rx: int32, ry: int32, rw: int32, rh: int32) -> bool {
+    return px >= rx && px < rx + rw && py >= ry && py < ry + rh
+}
+
+fn draw_input_box(x: int32, y: int32, w: int32, h: int32, buf: uint64, len: uint64, masked: bool) {
+    gfx.gfx_fill_rect(x, y, w, h, 0x00F8FDFF)
+    gfx.gfx_rect_outline(x, y, w, h, 0x001E8CE0)
+    gfx.gfx_rect_outline(x + 1, y + 1, w - 2, h - 2, 0x009ADFFF)
+    set cx: int32 = x + 12
+    set ty: int32 = y + (h - 16) / 2
+    if masked {
+        set i: uint64 = 0
+        while i < len {
+            cx = cx + gfx.gfx_draw_char(cx, ty, 42, 0x000A2840) // '*'
+            i = i + 1
+        }
+    } else {
+        cx = gfx.gfx_draw_buf(cx, ty, buf, len, 0x000A2840)
+    }
+    gfx.gfx_fill_rect(cx + 1, y + 8, 2, h - 16, 0x000C7CE0)
+}
+
+fn draw_wizard_frame(step: int32, mx: int32, my: int32) {
+    gfx.gfx_restore_wallpaper()
+
+    set sw: int32 = gfx.gfx_w()
+    set sh: int32 = gfx.gfx_h()
+    set cw: int32 = sw >= 820 ? 740 : 680
+    set ch: int32 = 460
+    set cx: int32 = (sw - cw) / 2
+    set cy: int32 = (sh - ch) / 2
+
+    // Main Translucent Rounded Aero Glass Wizard Card
+    gfx.gfx_glass_panel(cx, cy, cw, ch, 0x00082B48, 200)
+
+    // Smooth Glossy Header Bar (44px)
+    gfx.gfx_grad_v(cx + 3, cy + 3, cw - 6, 42, 0x0028B6FF, 0x000A60B0)
+    gfx.gfx_alpha_rect(cx + 3, cy + 3, cw - 6, 20, 0x00FFFFFF, 60)
+    gfx.gfx_draw_bold(cx + 20, cy + 16, "AERO-OS Kurulum Sihirbazı", 0x00FFFFFF)
+    gfx.gfx_draw_text(cx + cw - 110, cy + 16, "Adım ", 0x00CCF4FF)
+    set sxp: int32 = cx + cw - 110 + gfx.gfx_text_width("Adım ")
+    set sx2: int32 = sxp + gfx.gfx_draw_char(sxp, cy + 16, (49 + step) as byte, 0x00FFFFFF)
+    gfx.gfx_draw_text(sx2, cy + 16, " / 4", 0x00CCF4FF)
+
+    // Left Column: Smooth High-Res 88x112 Green Glass Buddy Showcase!
+    set lx: int32 = cx + 22
+    set ly: int32 = cy + 62
+    gfx.gfx_glass_panel(lx, ly, 198, 326, 0x00051F14, 185)
+    mascot.mascot_draw(lx + 55, ly + 26, false) // Smooth 88x112 native resolution!
+
+    // Clean Frosted Speech Bubble
+    gfx.gfx_fill_rect(lx + 14, ly + 158, 170, 148, 0x00F2FCFF)
+    gfx.gfx_rect_outline(lx + 14, ly + 158, 170, 148, 0x003CB8FF)
+    gfx.gfx_draw_bold(lx + 24, ly + 170, "AERO Asistanı", 0x00107A24)
+    if step == 0 {
+        gfx.gfx_draw_text(lx + 24, ly + 196, "Merhaba! AERO-OS'a", 0x00123048)
+        gfx.gfx_draw_text(lx + 24, ly + 218, "hoş geldin. Başlamak", 0x00123048)
+        gfx.gfx_draw_text(lx + 24, ly + 240, "için kullanıcı adını", 0x00123048)
+        gfx.gfx_draw_text(lx + 24, ly + 262, "yazabilirsin!", 0x00123048)
+    } else if step == 1 {
+        gfx.gfx_draw_text(lx + 24, ly + 196, "İstersen oturumuna", 0x00123048)
+        gfx.gfx_draw_text(lx + 24, ly + 218, "şifre koyabilirsin.", 0x00123048)
+        gfx.gfx_draw_text(lx + 24, ly + 244, "İstemezsen direkt", 0x00107A24)
+        gfx.gfx_draw_text(lx + 24, ly + 266, "boş geçebilirsin!", 0x00107A24)
+    } else if step == 2 {
+        gfx.gfx_draw_text(lx + 24, ly + 196, "Sistemi en çok ne", 0x00123048)
+        gfx.gfx_draw_text(lx + 24, ly + 218, "için kullanacaksın?", 0x00123048)
+        gfx.gfx_draw_text(lx + 24, ly + 244, "Seçimine göre sana", 0x00107A24)
+        gfx.gfx_draw_text(lx + 24, ly + 266, "özel ortam açılır.", 0x00107A24)
+    } else {
+        gfx.gfx_draw_text(lx + 24, ly + 196, "Kurulum tamam!", 0x00107A24)
+        gfx.gfx_draw_text(lx + 24, ly + 220, "HD Frutiger Aero", 0x00123048)
+        gfx.gfx_draw_text(lx + 24, ly + 242, "masaüstün ve AERO", 0x00123048)
+        gfx.gfx_draw_text(lx + 24, ly + 264, "derleyicin hazır!", 0x000B60B0)
+    }
+
+    // Right Column Content Area
+    set rx: int32 = cx + 244
+    set ry: int32 = cy + 68
+    set rw: int32 = cw - 270
+
+    if step == 0 {
+        gfx.gfx_draw_bold(rx, ry, "AERO-OS HD'ye Hoş Geldin!", 0x00FFFFFF)
+        gfx.gfx_draw_text(rx, ry + 30, "Türkçe Q klavye aktif (çift tırnak \" tuşu ESC altında).", 0x009AF0FF)
+        gfx.gfx_draw_text(rx, ry + 72, "Kullanıcı Adın:", 0x00FFFFFF)
+        draw_input_box(rx, ry + 98, rw - 20, 38, PROF_UNAME_BUF, prof_uname_len(), false)
+        gfx.gfx_draw_text(rx, ry + 154, "Adını yazıp Enter tuşuna bas veya Devam Et'e tıkla.", 0x00C8EAFC)
+
+        set bx: int32 = rx + rw - 170
+        gfx.gfx_aero_button(bx, cy + ch - 68, 160, 38, 0x0030CC2A, 0x00148418, "Devam Et  >", pt_in(mx, my, bx, cy + ch - 68, 160, 38))
+    } else if step == 1 {
+        gfx.gfx_draw_bold(rx, ry, "Oturum Şifresi Ayarla (İsteğe Bağlı)", 0x00FFFFFF)
+        gfx.gfx_draw_text(rx, ry + 30, "Güvenlik için şifre belirleyebilir veya şifresiz devam edebilirsin.", 0x009AF0FF)
+        gfx.gfx_draw_text(rx, ry + 74, "Şifre (isteğe bağlı):", 0x00FFFFFF)
+        draw_input_box(rx, ry + 100, rw - 20, 38, PROF_PASS_BUF, peek8(PROF_PASS_LEN) as uint64, true)
+        gfx.gfx_draw_text(rx, ry + 154, "Şifre koyarsan Başlat Menüsünden Ekranı Kilitle kullanabilirsin.", 0x00C8EAFC)
+
+        gfx.gfx_aero_button(rx, cy + ch - 68, 196, 38, 0x003898D8, 0x00185C96, "Şifre İstemiyorum", pt_in(mx, my, rx, cy + ch - 68, 196, 38))
+        set bx2: int32 = rx + rw - 180
+        gfx.gfx_aero_button(bx2, cy + ch - 68, 170, 38, 0x0030CC2A, 0x00148418, "Kaydet / İleri  >", pt_in(mx, my, bx2, cy + ch - 68, 170, 38))
+    } else if step == 2 {
+        gfx.gfx_draw_bold(rx, ry, "AERO-OS'u Ne İçin Kullanacaksın?", 0x00FFFFFF)
+        gfx.gfx_draw_text(rx, ry + 28, "Bir seçenek tıkla veya klavyeden 1-4 tuşlarına bas:", 0x009AF0FF)
+
+        set sel: uint8 = peek8(PROF_USAGE)
+        set opt: int32 = 0
+        while opt < 4 {
+            set oy: int32 = ry + 62 + opt * 56
+            set is_s: bool = (sel as int32) == opt
+            set hov: bool = pt_in(mx, my, rx, oy, rw - 10, 44)
+            gfx.gfx_glass_panel(rx, oy, rw - 10, 44, is_s ? 0x00189A32 : (hov ? 0x001A6CA8 : 0x000D3B5E), is_s ? 220 : 170)
+            set tx1: int32 = rx + 16 + gfx.gfx_draw_char(rx + 16, oy + 14, (49 + opt) as byte, 0x00FFE866)
+            gfx.gfx_draw_text(tx1, oy + 14, ".  ", 0x00FFE866)
+            gfx.gfx_draw_text(tx1 + 16, oy + 14, prof_usage_label(opt as uint8), 0x00FFFFFF)
+            if is_s { gfx.gfx_draw_bold(rx + rw - 88, oy + 14, "SEÇİLİ", 0x00A8FF90) }
+            opt = opt + 1
+        }
+        set bx3: int32 = rx + rw - 170
+        gfx.gfx_aero_button(bx3, cy + ch - 68, 160, 38, 0x0030CC2A, 0x00148418, "Devam Et  >", pt_in(mx, my, bx3, cy + ch - 68, 160, 38))
+    } else {
+        gfx.gfx_draw_bold(rx, ry, "Her Şey Hazır!", 0x00A8FF90)
+        gfx.gfx_glass_panel(rx, ry + 36, rw - 10, 232, 0x00062034, 180)
+
+        gfx.gfx_draw_text(rx + 18, ry + 54, "Kullanıcı Adı :", 0x009AF0FF)
+        set _u1: int32 = gfx.gfx_draw_buf(rx + 140, ry + 54, PROF_UNAME_BUF, prof_uname_len(), 0x00FFFFFF)
+
+        gfx.gfx_draw_text(rx + 18, ry + 86, "Şifre Durumu  :", 0x009AF0FF)
+        gfx.gfx_draw_text(rx + 140, ry + 86, prof_has_pass() ? "Şifre Aktif" : "Şifresiz Hızlı Giriş", 0x00FFFFFF)
+
+        gfx.gfx_draw_text(rx + 18, ry + 118, "Kullanım Modu :", 0x009AF0FF)
+        gfx.gfx_draw_text(rx + 140, ry + 118, prof_usage_label(prof_usage()), 0x00FFE866)
+
+        gfx.gfx_draw_text(rx + 18, ry + 150, "Ekran & Font  :", 0x009AF0FF)
+        set exw: int32 = gfx.gfx_draw_uint(rx + 140, ry + 150, gfx.gfx_w() as uint64, 0x00FFFFFF)
+        gfx.gfx_draw_text(exw, ry + 150, "x", 0x00C0ECFF)
+        set exh: int32 = gfx.gfx_draw_uint(exw + 10, ry + 150, gfx.gfx_h() as uint64, 0x00FFFFFF)
+        gfx.gfx_draw_text(exh + 6, ry + 150, "HD (Anti-Aliased Segoe UI)", 0x00A8FF90)
+
+        gfx.gfx_draw_text(rx + 18, ry + 182, "Klavye Düzeni :", 0x009AF0FF)
+        gfx.gfx_draw_text(rx + 140, ry + 182, "Türkçe Q (Varsayılan)", 0x00FFFFFF)
+
+        gfx.gfx_draw_text(rx + 18, ry + 214, "Algılanan RAM :", 0x009AF0FF)
+        set er1: int32 = gfx.gfx_draw_uint(rx + 140, ry + 214, memory.mem_os_used_kb() / 1024, 0x00A8FF90)
+        gfx.gfx_draw_text(er1, ry + 214, " MB kullanılıyor / ", 0x00C8EAFC)
+        set er2: int32 = gfx.gfx_draw_uint(er1 + gfx.gfx_text_width(" MB kullanılıyor / "), ry + 214, memory.mem_system_total_mb(), 0x00FFFFFF)
+        gfx.gfx_draw_text(er2, ry + 214, " MB toplam", 0x00C8EAFC)
+
+        set bx4: int32 = rx + rw - 210
+        gfx.gfx_aero_button(bx4, cy + ch - 68, 200, 38, 0x0030D428, 0x00148818, "Masaüstüne Başla!", pt_in(mx, my, bx4, cy + ch - 68, 200, 38))
+    }
+
+    gfx.gfx_draw_text(cx + 24, cy + ch - 28, "Fare ile tıklayabilir veya klavyeden Enter / 1-4 tuşlarını kullanabilirsin.", 0x00A8DCFA)
+    gfx.gfx_draw_cursor(mx, my)
+    gfx.gfx_present()
+}
+
+export fn wizard_run() {
+    poke8(PROF_DONE, 0); poke8(PROF_HAS_PASS, 0); poke8(PROF_USAGE, 0); poke8(PROF_PASS_LEN, 0)
+    set def_name: string = "AeroUser"
+    set dlen: uint64 = memory.kstrlen(def_name)
+    memory.kmemcpy(PROF_UNAME_BUF, def_name as uint64, dlen)
+    poke8(PROF_UNAME_BUF + dlen, 0); poke8(PROF_UNAME_LEN, dlen as uint8)
+
+    set sw: int32 = gfx.gfx_w(); set sh: int32 = gfx.gfx_h()
+    set cw: int32 = sw >= 820 ? 740 : 680; set ch: int32 = 460
+    set cx: int32 = (sw - cw) / 2; set cy: int32 = (sh - ch) / 2
+    set rx: int32 = cx + 244; set ry: int32 = cy + 68; set rw: int32 = cw - 270
+
+    set step: int32 = 0
+    set dirty: bool = true
+    while step < 4 {
+        if dirty { draw_wizard_frame(step, input.input_mouse_x(), input.input_mouse_y()); dirty = false }
+        if !input.input_poll() { cpu.pause(); continue }
+        dirty = true
+        set mx: int32 = input.input_mouse_x(); set my: int32 = input.input_mouse_y()
+        set clicked: bool = input.input_mouse_clicked(); set key: byte = input.input_last_key()
+
+        if step == 0 {
+            if key == 10 || (clicked && pt_in(mx, my, rx + rw - 170, cy + ch - 68, 160, 38)) {
+                if prof_uname_len() == 0 { memory.kmemcpy(PROF_UNAME_BUF, def_name as uint64, dlen); poke8(PROF_UNAME_LEN, dlen as uint8) }
+                step = 1
+            } else if key == 8 { set l: uint64 = prof_uname_len(); if l > 0 { poke8(PROF_UNAME_LEN, (l - 1) as uint8) } }
+            else if key >= 32 && key <= 139 {
+                set l2: uint64 = prof_uname_len()
+                if l2 < 20 { poke8(PROF_UNAME_BUF + l2, key); poke8(PROF_UNAME_LEN, (l2 + 1) as uint8) }
+            }
+        } else if step == 1 {
+            if clicked && pt_in(mx, my, rx, cy + ch - 68, 196, 38) {
+                poke8(PROF_PASS_LEN, 0); poke8(PROF_HAS_PASS, 0); step = 2
+            } else if key == 10 || (clicked && pt_in(mx, my, rx + rw - 180, cy + ch - 68, 170, 38)) {
+                poke8(PROF_HAS_PASS, peek8(PROF_PASS_LEN) > 0 ? 1 : 0); step = 2
+            } else if key == 8 { set pl: uint64 = peek8(PROF_PASS_LEN) as uint64; if pl > 0 { poke8(PROF_PASS_LEN, (pl - 1) as uint8) } }
+            else if key >= 32 && key <= 139 {
+                set pl2: uint64 = peek8(PROF_PASS_LEN) as uint64
+                if pl2 < 20 { poke8(PROF_PASS_BUF + pl2, key); poke8(PROF_PASS_LEN, (pl2 + 1) as uint8) }
+            }
+        } else if step == 2 {
+            if key == 49 { poke8(PROF_USAGE, 0) } else if key == 50 { poke8(PROF_USAGE, 1) }
+            else if key == 51 { poke8(PROF_USAGE, 2) } else if key == 52 { poke8(PROF_USAGE, 3) }
+            else if clicked {
+                set o: int32 = 0
+                while o < 4 { if pt_in(mx, my, rx, ry + 62 + o * 56, rw - 10, 44) { poke8(PROF_USAGE, o as uint8) }; o = o + 1 }
+                if pt_in(mx, my, rx + rw - 170, cy + ch - 68, 160, 38) { step = 3 }
+            }
+            if key == 10 { step = 3 }
+        } else if step == 3 {
+            if key == 10 || (clicked && pt_in(mx, my, rx + rw - 210, cy + ch - 68, 200, 38)) { step = 4 }
+        }
+    }
+    poke8(PROF_DONE, 1)
+}
+
+export fn wizard_lock_screen() {
+    if !prof_has_pass() { return }
+    set sw: int32 = gfx.gfx_w(); set sh: int32 = gfx.gfx_h()
+    set cx: int32 = (sw - 380) / 2; set cy: int32 = (sh - 320) / 2
+    set in_len: uint64 = 0; set wrong: bool = false; set dirty: bool = true
+
+    while true {
+        if dirty {
+            gfx.gfx_restore_wallpaper()
+            gfx.gfx_glass_panel(cx, cy, 380, 320, 0x0008253A, 210)
+            mascot.mascot_draw(cx + 146, cy + 20, false)
+            set uw: int32 = gfx.gfx_buf_width(PROF_UNAME_BUF, prof_uname_len())
+            set _u: int32 = gfx.gfx_draw_buf(cx + (380 - uw) / 2, cy + 142, PROF_UNAME_BUF, prof_uname_len(), 0x00FFFFFF)
+            gfx.gfx_draw_text(cx + 34, cy + 170, "Kilidi açmak için şifreni gir:", 0x00A8ECFF)
+            draw_input_box(cx + 34, cy + 194, 312, 36, LOCK_INPUT_BUF, in_len, true)
+            if wrong { gfx.gfx_draw_text(cx + 34, cy + 236, "Hatalı şifre! Tekrar dene.", 0x00FF7878) }
+            gfx.gfx_aero_button(cx + 110, cy + 262, 160, 36, 0x0030C828, 0x00158618, "Kilidi Aç", pt_in(input.input_mouse_x(), input.input_mouse_y(), cx + 110, cy + 262, 160, 36))
+            gfx.gfx_draw_cursor(input.input_mouse_x(), input.input_mouse_y())
+            gfx.gfx_present()
+            dirty = false
+        }
+        if !input.input_poll() { cpu.pause(); continue }
+        dirty = true
+        set key: byte = input.input_last_key()
+        if key == 10 || (input.input_mouse_clicked() && pt_in(input.input_mouse_x(), input.input_mouse_y(), cx + 110, cy + 262, 160, 36)) {
+            set plen: uint64 = peek8(PROF_PASS_LEN) as uint64
+            set ok: bool = in_len == plen; set i: uint64 = 0
+            while ok && i < plen { if peek8(LOCK_INPUT_BUF + i) != peek8(PROF_PASS_BUF + i) { ok = false }; i = i + 1 }
+            if ok { return }
+            wrong = true; in_len = 0
+        } else if key == 8 { if in_len > 0 { in_len = in_len - 1 } }
+        else if key >= 32 && key <= 139 { if in_len < 20 { poke8(LOCK_INPUT_BUF + in_len, key); in_len = in_len + 1; wrong = false } }
+    }
+}

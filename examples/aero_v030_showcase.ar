@@ -1,0 +1,237 @@
+// ============================================================================
+// AERO v0.3.0 — TAM OZELLIK DOGRULAMA VE ORNEK PROGRAMI
+// Tum yeni syntax, operator, stdlib ve okunabilirlik ozelliklerini gercek
+// native x64 PE EXE olarak derleyip assert() ile test eder!
+// ============================================================================
+
+use math, string, crypto, filesystem, system
+
+type Score = int64
+type Meter = float64
+
+const APP_TAG: string = "AERO-v0.3.0"
+
+struct Hero {
+    name: string
+    hp: int32
+}
+
+impl Hero {
+    fn is_alive(self) -> bool => self.hp > 0
+
+    fn heal(self, amount: int32 = 20) -> Hero {
+        return Hero { name: self.name, hp: self.hp + amount }
+    }
+}
+
+fn square(x: int64) -> int64 => x * x
+fn add_num(a: int64, b: int64) -> int64 => a + b
+
+fn check_guard_and_defer(age: int64) -> string {
+    defer print("  [DEFER #2] Fonksiyon cikisi temizlendi (LIFO - ilk calisir)")
+    defer print("  [DEFER #1] Kaynaklar serbest birakildi (LIFO - ikinci calisir)")
+
+    guard age >= 18 else {
+        return "Reddedildi"
+    }
+    return "Onaylandi"
+}
+
+fn classify_score(s: Score) -> string {
+    // Inline if / elif / else expression!
+    return if s >= 90 { "AA" } elif s >= 75 { "BB" } elif s >= 50 { "CC" } else { "FF" }
+}
+
+fn main() {
+    print($"=== {APP_TAG} TAM DOGRULAMA TESTI BASLADI ===")
+
+    // 1. fn + => + impl + default arg
+    set h = Hero { name: "Kaan", hp: 80 }
+    assert(h.is_alive(), "Hero alive olmali")
+    set h2 = h.heal()
+    assert(h2.hp == 100, "Default heal 20 olmali")
+    set h3 = h2.heal(25)
+    assert(h3.hp == 125, "Heal(25) 125 olmali")
+    print("[1/12] fn / => / impl / default param: OK")
+
+    // 2. Pipe operator (|>) + String instance methods
+    set clean = "  hello_aero_v3  " |> string.trim() |> string.replace("_", " ") |> string.upper()
+    assert(clean == "HELLO AERO V3", "Pipe string sonucu eslesmeli")
+    set piped_num = 5 |> square() |> add_num(10)
+    assert(piped_num == 35, "5 |> square() |> add_num(10) == 35")
+    assert("12345".to_int() == 12345, "to_int")
+    assert("3.5".to_float() > 3.49, "to_float")
+    assert("ab".repeat(3) == "ababab", "repeat")
+    assert("AERO".reverse() == "OREA", "reverse")
+    assert("Merhaba AERO".substring(8, 4) == "AERO", "substring")
+    assert("Merhaba AERO".index_of("AERO") == 8, "index_of")
+    assert("AERO".char_at(1) == "E", "char_at")
+    assert("".is_empty(), "string is_empty")
+    print("[2/12] Pipe (|>) & String metodlari: OK")
+
+    // 3. Ternary (? :) & inline if/elif/else expression
+    set s1: Score = 92
+    set status = s1 >= 50 ? "Gecti" : "Kaldi"
+    assert(status == "Gecti", "Ternary")
+    assert(classify_score(95) == "AA", "if-expr AA")
+    assert(classify_score(80) == "BB", "if-expr BB")
+    assert(classify_score(60) == "CC", "if-expr CC")
+    assert(classify_score(30) == "FF", "if-expr FF")
+    print("[3/12] Ternary (? :) & inline if/elif/else: OK")
+
+    // 4. guard ... else & LIFO defer
+    assert(check_guard_and_defer(15) == "Reddedildi", "guard early return")
+    assert(check_guard_and_defer(22) == "Onaylandi", "guard pass")
+    print("[4/12] guard & LIFO defer: OK")
+
+    // 5. Inclusive range (..=), positive/negative step, repeat, until, loop {}
+    set sum_inc = 0
+    for i in 1..=5 {
+        sum_inc += i
+    }
+    assert(sum_inc == 15, "1..=5 == 15")
+
+    set sum_even = 0
+    for i in 0..=10 step 2 {
+        sum_even += i
+    }
+    assert(sum_even == 30, "0..=10 step 2 == 30")
+
+    set down_cnt = 0
+    for i in 10..=2 step -2 {
+        down_cnt++
+    }
+    assert(down_cnt == 5, "10..=2 step -2 -> 5 iterasyon")
+
+    set rep = 0
+    repeat 4 {
+        rep++
+    }
+    assert(rep == 4, "repeat 4")
+
+    set u = 0
+    until u == 3 {
+        u++
+    }
+    assert(u == 3, "until loop")
+
+    set inf = 0
+    loop {
+        inf++
+        if inf == 5 { break }
+    }
+    assert(inf == 5, "infinite loop { break }")
+    print("[5/12] ..= / step / negative step / repeat / until / loop {}: OK")
+
+    // 6. match OR patterns (|) & Range patterns (..=)
+    set m_res = ""
+    set code = 15
+    match code {
+        1 | 2 | 3 => m_res = "kucuk"
+        10..=20 => m_res = "orta"
+        _ => m_res = "diger"
+    }
+    assert(m_res == "orta", "match range 10..=20")
+
+    set day = 6
+    set day_kind = ""
+    match day {
+        1 | 2 | 3 | 4 | 5 => day_kind = "hafta_ici"
+        6 | 7 => day_kind = "hafta_sonu"
+        _ => day_kind = "gecersiz"
+    }
+    assert(day_kind == "hafta_sonu", "match OR 6 | 7")
+    print("[6/12] match (| ve ..= desenleri): OK")
+
+    // 7. Power (**), Bitwise NOT (~), ++/--, compound assigns (%=, &=, |=, ^=, <<=, >>=)
+    assert((2 ** 10) == 1024, "2 ** 10 == 1024")
+    assert((2 ** 3 ** 2) == 512, "right-assoc 2 ** 3 ** 2 == 512")
+    assert((9.0 ** 0.5) > 2.99, "float power")
+    set bits = 0b0000_1111
+    bits &= 0b1111_0101
+    assert(bits == 0b0101, "&=")
+    bits |= 0b1000
+    assert(bits == 0b1101, "|=")
+    bits ^= 0b0001
+    assert(bits == 0b1100, "^=")
+    bits <<= 1
+    assert(bits == 0b11000, "<<=")
+    bits >>= 2
+    assert(bits == 0b110, ">>=")
+    bits %= 4
+    assert(bits == 2, "%=")
+    set inv = ~0
+    assert(inv == -1, "~0 == -1")
+    set cnt = 10
+    cnt++
+    cnt++
+    cnt--
+    assert(cnt == 11, "++ and --")
+    print("[7/12] ** / ~ / ++ / -- / %= &= |= ^= <<= >>=: OK")
+
+    // 8. Binary (0b), Octal (0o), Scientific (2.5e3), Multi-line (\"\"\"...\"\"\")
+    set oct = 0o755
+    assert(oct == 493, "0o755 == 493")
+    set sci: Meter = 2.5e3
+    assert(sci > 2499.9 and sci < 2500.1, "2.5e3 == 2500.0")
+    set multi = """
+Satir 1
+Satir 2"""
+    assert(multi.contains("Satir 1") and multi.contains("Satir 2"), "triple-quoted string")
+    print("[8/12] 0b / 0o / 2.5e3 / \"\"\" multi-line string: OK")
+
+    // 9. Built-in typeof / min / max / abs
+    assert(typeof(s1) == "int64", "typeof(int64)")
+    assert(typeof(clean) == "string", "typeof(string)")
+    assert(typeof(h) == "Hero", "typeof(Hero)")
+    assert(min(10, 4) == 4, "builtin min")
+    assert(max(10, 4) == 10, "builtin max")
+    assert(abs(-42) == 42, "builtin abs")
+    print("[9/12] typeof / min / max / abs / assert: OK")
+
+    // 10. Rich Array Methods: push, pop, first, last, contains, reverse, clear, is_empty
+    set arr: int64[] = [10, 20, 30]
+    arr.push(40)
+    assert(arr.len() == 4, "arr len 4")
+    assert(arr.first() == 10, "arr first 10")
+    assert(arr.last() == 40, "arr last 40")
+    assert(arr.contains(30), "arr contains 30")
+    assert(not arr.contains(99), "arr not contains 99")
+    set popped = arr.pop()
+    assert(popped == 40 and arr.len() == 3, "arr pop")
+    arr.reverse()
+    assert(arr.first() == 30 and arr.last() == 10, "arr reverse")
+    arr.clear()
+    assert(arr.is_empty(), "arr clear + is_empty")
+    print("[10/12] Array (push/pop/first/last/contains/reverse/clear/is_empty): OK")
+
+    // 11. Math & Crypto Namespace (SHA-256, Base64, Hex, UUID v4, GCD/LCM/Lerp)
+    assert(math.gcd(48, 18) == 6, "gcd")
+    assert(math.lcm(6, 8) == 24, "lcm")
+    assert(math.lerp(0.0, 100.0, 0.25) == 25.0, "lerp")
+    assert(math.pi() > 3.14159, "pi")
+    set sha = crypto.sha256("hello")
+    assert(sha == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "SHA-256")
+    set b64 = crypto.base64_encode("AERO v0.3.0!")
+    assert(crypto.base64_decode(b64) == "AERO v0.3.0!", "Base64 roundtrip")
+    set hx = crypto.hex_encode("AERO")
+    assert(hx == "4145524f" and crypto.hex_decode(hx) == "AERO", "Hex roundtrip")
+    set uid = crypto.uuid_v4()
+    assert(uid.len() == 36, "UUID v4 length 36")
+    print($"[11/12] Math & Crypto (SHA-256, Base64, Hex, UUID={uid}): OK")
+
+    // 12. Filesystem & System additions
+    set tmp_f = "build/_v030_test_tmp.txt"
+    assert(filesystem.write_text(tmp_f, "AERO"), "write_text")
+    assert(filesystem.append_text(tmp_f, "_V030"), "append_text")
+    assert(filesystem.read_text(tmp_f) == "AERO_V030", "append verify")
+    assert(filesystem.file_size(tmp_f) == 9, "file_size == 9")
+    assert(filesystem.delete_file(tmp_f), "delete_file")
+    set out = system.exec("echo AERO_EXEC_WORKS")
+    assert(out.contains("AERO_EXEC_WORKS"), "system.exec")
+    print($"[12/12] Filesystem & System ({system.platform_info()}): OK")
+
+    print("================================================================")
+    print("  TUM 12/12 AERO v0.3.0 NATIVE TESTLERI %100 BASARIYLA GECTI!")
+    print("================================================================")
+}

@@ -1,0 +1,7 @@
+source = "aero_os_kernel.ar"
+output = "build/AeroOS.iso"
+file_type = "iso"
+mode = "kernel"
+optimization = "release"
+target = "x86_64-unknown-none-elf"
+volume_label = "AERO_OS"

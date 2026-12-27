@@ -1,0 +1,91 @@
+use time
+
+function fib_rec(n: int64) -> int64 {
+    if n <= 1 {
+        return n
+    }
+    return fib_rec(n - 1) + fib_rec(n - 2)
+}
+
+function bench_loop_math(n: int64) -> int64 {
+    set acc: int64 = 0
+    set i: int64 = 0
+    while i < n {
+        set v: int64 = (i * 3 + 7) ^ (i >> 2)
+        acc = acc + (v & 255)
+        i = i + 1
+    }
+    return acc
+}
+
+function bench_array_sum(len: int64, rounds: int64) -> int64 {
+    set arr = array_new(len)
+    set i: int64 = 0
+    while i < len {
+        arr[i] = (i * 7 + 13) & 1023
+        i = i + 1
+    }
+    set total: int64 = 0
+    set r: int64 = 0
+    while r < rounds {
+        set j: int64 = 0
+        while j < len {
+            total = total + arr[j]
+            j = j + 1
+        }
+        r = r + 1
+    }
+    return total
+}
+
+function bench_mandelbrot(size: int64) -> int64 {
+    set count: int64 = 0
+    set py: int64 = 0
+    set inv: float64 = 1.0 / (size as float64)
+    while py < size {
+        set cy: float64 = (py as float64) * inv * 2.4 - 1.2
+        set px: int64 = 0
+        while px < size {
+            set cx: float64 = (px as float64) * inv * 3.0 - 2.0
+            set zx: float64 = 0.0
+            set zy: float64 = 0.0
+            set iter: int64 = 0
+            while iter < 100 {
+                set zx2: float64 = zx * zx
+                set zy2: float64 = zy * zy
+                if zx2 + zy2 > 4.0 {
+                    break
+                }
+                zy = 2.0 * zx * zy + cy
+                zx = zx2 - zy2 + cx
+                iter = iter + 1
+            }
+            count = count + iter
+            px = px + 1
+        }
+        py = py + 1
+    }
+    return count
+}
+
+function main() {
+    set t0 = time.perf_ns()
+    set r1 = bench_loop_math(200000000)
+    set t1 = time.perf_ns()
+    print("AERO loop_math(200M):", r1, "ms:", ((t1 - t0) as float64) / 1000000.0)
+
+    set t2 = time.perf_ns()
+    set r2 = fib_rec(40)
+    set t3 = time.perf_ns()
+    print("AERO fib_rec(40):", r2, "ms:", ((t3 - t2) as float64) / 1000000.0)
+
+    set t4 = time.perf_ns()
+    set r3 = bench_array_sum(5000000, 10)
+    set t5 = time.perf_ns()
+    print("AERO array_sum(5M x 10):", r3, "ms:", ((t5 - t4) as float64) / 1000000.0)
+
+    set t6 = time.perf_ns()
+    set r4 = bench_mandelbrot(800)
+    set t7 = time.perf_ns()
+    print("AERO mandelbrot(800x800):", r4, "ms:", ((t7 - t6) as float64) / 1000000.0)
+}

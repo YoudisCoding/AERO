@@ -1,0 +1,6 @@
+source = "mt_bench_aero.ar"
+output = "build/mt_bench_aero.exe"
+file_type = "exe"
+mode = "console"
+optimization = "release"
+target = "x86_64-pc-windows-msvc"

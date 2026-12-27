@@ -1,0 +1,6 @@
+source = "aero_math_lib.ar"
+output = "build/AeroMath.dll"
+file_type = "dll"
+mode = "library"
+optimization = "release"
+target = "x86_64-pc-windows-msvc"

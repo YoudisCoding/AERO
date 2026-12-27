@@ -1,0 +1,192 @@
+use ai
+use filesystem
+use string
+use system
+use time
+
+// ============================================================================
+// BENIM KENDI SIFIRDAN TURKCE GPT MODELIM (ZERO OLLAMA / ZERO QWEN / 100% YERLI)
+// Mimari: BPE Tokenizer + 3 Katmanli Multi-Head Causal Self-Attention GPT
+//         + SiLU MLP + RMSNorm + Analitik Backprop + Cok Cekirdekli AdamW
+// Model Dosyasi: benim_modelim.aerogpt (Tamamen senin egitilmis agirliklarin!)
+// ============================================================================
+
+const MODEL_PATH: string = "benim_modelim.aerogpt"
+const DATA_PATH: string = "turkce_veri.txt"
+
+function load_starter_pairs(gpt: int64) {
+    // Eger yaninda turkce_veri.txt varsa ordan yukler, yoksa dahili cekirdek veriyi kullanir!
+    if filesystem.exists(DATA_PATH) {
+        set n = ai.gpt_load_dataset(gpt, DATA_PATH)
+        print($"[VERI] {DATA_PATH} dosyasindan {n} Turkce diyalog yuklendi.")
+        return
+    }
+    if filesystem.exists("examples/turkce_veri.txt") {
+        set n = ai.gpt_load_dataset(gpt, "examples/turkce_veri.txt")
+        print($"[VERI] examples/turkce_veri.txt dosyasindan {n} Turkce diyalog yuklendi.")
+        return
+    }
+
+    // Tek dosya kopyalayip calistirsan bile sifirdan egitim icin dahili Turkce veri seti:
+    ai.gpt_add_pair(gpt, "merhaba", "Selam kanka! Hos geldin, nasil gidiyor?")
+    ai.gpt_add_pair(gpt, "merhaba kanka", "Selam kanka! Seninle konusmak guzel, bugun neler yapiyoruz?")
+    ai.gpt_add_pair(gpt, "selam", "Aleykum selam kanka! Naber, keyifler nasil?")
+    ai.gpt_add_pair(gpt, "selam kanka", "Selam dostum! Ben senin sifirdan egittigin yerli AERO-GPT modelinim.")
+    ai.gpt_add_pair(gpt, "hey", "Efendim kanka, buradayim! Ne lazim?")
+    ai.gpt_add_pair(gpt, "günaydın", "Gunaydin kanka! Bugun harika kodlar yazalim.")
+    ai.gpt_add_pair(gpt, "iyi akşamlar", "Iyi aksamlar kanka! Gunun nasil gecti?")
+    ai.gpt_add_pair(gpt, "iyi geceler", "Iyi geceler kanka, dinlen yarin devam ederiz!")
+    ai.gpt_add_pair(gpt, "nasılsın", "Superim kanka, agirliklarim taze egitildi! Sen nasilsin?")
+    ai.gpt_add_pair(gpt, "nasılsın kanka", "Harikayim dostum! Sen nasilsin, keyfin yerinde mi?")
+    ai.gpt_add_pair(gpt, "naber", "Iyidir kanka, Transformer katmanlarim tikir tikir calisiyor. Senden naber?")
+    ai.gpt_add_pair(gpt, "ne haber", "Iyidir kanka, senden ne haber?")
+    ai.gpt_add_pair(gpt, "iyi misin", "Gayet iyiyim kanka! Seninle konusunca daha da iyiyim.")
+    ai.gpt_add_pair(gpt, "iyiyim", "Bunu duyduguma cok sevindim kanka!")
+    ai.gpt_add_pair(gpt, "kötüyüm", "Uzuldum kanka, ne oldu anlatmak ister misin?")
+    ai.gpt_add_pair(gpt, "canım sıkılıyor", "Gel yeni bir oyun veya yapay zeka projesi kodlayalim, sikintin gecer!")
+    ai.gpt_add_pair(gpt, "adın ne", "Benim adim AERO-GPT! Senin AERO dilinde sifirdan egittigin kendi dil modelinim.")
+    ai.gpt_add_pair(gpt, "sen kimsin", "Ben hazir bir model degilim, tamamen senin sifirdan egittigin yerli Transformer modelinim!")
+    ai.gpt_add_pair(gpt, "kimsin sen", "AERO ile sifirdan yazilip egitilmis kendi yapay zeka modelinim kanka.")
+    ai.gpt_add_pair(gpt, "seni kim yaptı", "Beni sen sifirdan egittin kanka! Hazir Qwen ya da API degilim.")
+    ai.gpt_add_pair(gpt, "qwen misin", "Hayir kanka, Qwen degilim! Sifirdan rastgele agirliklarla baslayip senin verinle ogrendim.")
+    ai.gpt_add_pair(gpt, "hazır model misin", "Kesinlikle hayir! Her bir noronum ve dikkat katmanim sifirdan egitildi.")
+    ai.gpt_add_pair(gpt, "aero nedir", "AERO, Rust ve LLVM ile gercek native Windows x64 makine kodu ureten kendi programlama dilin!")
+    ai.gpt_add_pair(gpt, "aero hızlı mı", "Evet kanka! Interpreter olmadan dogrudan native x64 makine koduna derlenir.")
+    ai.gpt_add_pair(gpt, "nasıl öğreniyorsun", "BPE tokenizer, Multi-Head Causal Self-Attention ve backprop AdamW ile ogreniyorum!")
+    ai.gpt_add_pair(gpt, "nasıl eğitilirsin", "Sohbette /ogret <cevap> yaz veya turkce_veri.txt dosyasina satir ekle, aninda ogrenirim!")
+    ai.gpt_add_pair(gpt, "ne yapıyorsun", "Seni bekliyorum kanka, yeni Turkce cumleler ogrenmeye hazirim!")
+    ai.gpt_add_pair(gpt, "neredesin", "Tamamen senin bilgisayarinda, yerel RAM icinde internetsiz calisiyorum!")
+    ai.gpt_add_pair(gpt, "türkçe biliyor musun", "Evet kanka! Senin verilerinle sifirdan Turkce konusmayi ogreniyorum.")
+    ai.gpt_add_pair(gpt, "şaka yap", "Bilgisayar neden usutmus? Cunku Windows acik kalmis kanka!")
+    ai.gpt_add_pair(gpt, "bir espri yap", "Yapay zeka neden sinava gec kaldi? Gradient inerken kayip dusmus kanka!")
+    ai.gpt_add_pair(gpt, "kod yazalım", "Hadi baslayalim kanka! AERO ile oyun mu, AI mi yoksa uygulama mi yapalim?")
+    ai.gpt_add_pair(gpt, "oyun yapalım", "Harika fikir! AERO graphics.window ile kendi 2D oyunumuzu sifirdan cizebiliriz.")
+    ai.gpt_add_pair(gpt, "yapay zeka nedir", "Verilerden desen ogrenen matematiksel sinir aglaridir; tipki benim su an yaptigim gibi!")
+    ai.gpt_add_pair(gpt, "transformer nedir", "Kelimeler arasindaki iliskiyi Self-Attention ile hesaplayan modern dil modeli mimarisidir.")
+    ai.gpt_add_pair(gpt, "iki artı iki kaç eder", "Iki arti iki dort eder kanka!")
+    ai.gpt_add_pair(gpt, "2+2 kaç", "4 eder kanka, kolay soru!")
+    ai.gpt_add_pair(gpt, "teşekkür ederim", "Rica ederim kanka, her zaman buradayim!")
+    ai.gpt_add_pair(gpt, "teşekkürler", "Ne demek kanka, beraber gelisiyoruz!")
+    ai.gpt_add_pair(gpt, "sağ ol", "Sen de sag ol kanka!")
+    ai.gpt_add_pair(gpt, "aferin", "Tesekkurler kanka! Daha cok veriyle beni daha da zeki yapabilirsin.")
+    ai.gpt_add_pair(gpt, "harikasın", "Sensin harika kanka, beni sifirdan sen egittin!")
+    ai.gpt_add_pair(gpt, "görüşürüz", "Gorusuruz kanka! Agirliklarim .aerogpt dosyasinda guvende, sonra yine konusalim.")
+    ai.gpt_add_pair(gpt, "bay bay", "Bay bay kanka, iyi kodlamalar!")
+    ai.gpt_add_pair(gpt, "yardım", "Komutlar: /ogret <cevap> (son soruya cevap ogret), /egit 50 (ekstra egit), cikis.")
+}
+
+function train_from_scratch() -> int64 {
+    // 100% SIFIRDAN TRANSFORMER: d_model=128, 4 attention head, 3 katman, ctx=64
+    set gpt = ai.gpt_new(128, 4, 3, 64)
+    load_starter_pairs(gpt)
+
+    set vocab = ai.gpt_build_vocab(gpt, 650)
+    set params = ai.gpt_param_count(gpt)
+    set pairs = ai.gpt_corpus_len(gpt)
+
+    print("================================================================")
+    print("  AERO-GPT SIFIRDAN EGITIM BASLADI (ZERO QWEN / ZERO OLLAMA!)")
+    print($"  BPE Sozluk: {vocab} token | Parametre: {params} | Veri: {pairs} diyalog")
+    print("================================================================")
+
+    set t0 = time.perf_ns()
+
+    // 300 adim x 16 paralel ornek + 3 asamali Learning Rate decay (0.004 -> 0.0012 -> 0.0004)
+    set total_steps: int32 = 300
+    set step: int32 = 0
+    while step < total_steps {
+        if step < 180 {
+            ai.gpt_set_lr(gpt, 0.004)
+        } else if step < 260 {
+            ai.gpt_set_lr(gpt, 0.0012)
+        } else {
+            ai.gpt_set_lr(gpt, 0.0004)
+        }
+        set loss = ai.gpt_train(gpt, 20, 16)
+        step += 20
+        set elapsed = (time.perf_ns() - t0) as float64 / 1000000000.0
+        print($"  [Adim {step}/{total_steps}]  Loss: {loss}  |  Sure: {elapsed} sn")
+    }
+
+    ai.gpt_save(gpt, MODEL_PATH)
+    print($"[KAYDEDILDI] Kendi sifirdan modelin '{MODEL_PATH}' olarak kaydedildi!")
+    return gpt
+}
+
+function main() {
+    set gpt: int64 = -1
+
+    if filesystem.exists(MODEL_PATH) {
+        gpt = ai.gpt_load(MODEL_PATH)
+        if gpt >= 0 {
+            load_starter_pairs(gpt)
+            set p = ai.gpt_param_count(gpt)
+            set ep = ai.gpt_epoch(gpt)
+            print($"[YUKLENDI] Kendi '{MODEL_PATH}' modelin acildi! ({p} parametre, {ep} adim egitilmis)")
+        }
+    }
+
+    if gpt < 0 {
+        gpt = train_from_scratch()
+    }
+
+    set temp = 0.05
+    set last_user_msg = ""
+
+    print("================================================================")
+    print("  KENDI AERO-GPT MODELINLE SOHBET (100% SENIN AGIRLIKLARIN)")
+    print("  Komutlar:")
+    print("    /ogret <cevap>  -> Son soruna dogru cevabi ANINDA ogretir (backprop!)")
+    print("    /egit           -> +60 adim ekstra egitim yapar ve kaydeder")
+    print("    /sifirla        -> Agirliklari silip bastan sifirdan egitir")
+    print("    cikis           -> Kaydeder ve cikar")
+    print("================================================================")
+
+    while true {
+        set msg = string.trim(system.read_line("\nSen: "))
+        if msg.len() == 0 {
+            continue
+        }
+        if msg == "cikis" or msg == "exit" or msg == "quit" {
+            ai.gpt_save(gpt, MODEL_PATH)
+            print($"AERO-GPT: Gorusuruz kanka! Modelin '{MODEL_PATH}' dosyasina kaydedildi.")
+            break
+        }
+        if msg == "/sifirla" {
+            ai.gpt_free(gpt)
+            gpt = train_from_scratch()
+            continue
+        }
+        if msg == "/egit" {
+            print("[EGITIM] +60 adim ekstra geri yayilim yapiliyor...")
+            ai.gpt_set_lr(gpt, 0.002)
+            set loss = ai.gpt_train(gpt, 60, 16)
+            ai.gpt_save(gpt, MODEL_PATH)
+            print($"[TAMAM] Yeni Loss: {loss} | '{MODEL_PATH}' guncellendi!")
+            continue
+        }
+        if string.starts_with(msg, "/ogret ") {
+            set desired = string.trim(string.split_right(msg, " "))
+            if last_user_msg.len() == 0 {
+                print("[UYARI] Once bir soru yaz, sonra /ogret <cevap> ile ogret!")
+                continue
+            }
+            ai.gpt_add_pair(gpt, last_user_msg, desired)
+            ai.gpt_add_pair(gpt, last_user_msg, desired)
+            ai.gpt_set_lr(gpt, 0.002)
+            // Canli ince ayar (live fine-tuning!)
+            set loss = ai.gpt_train(gpt, 40, 16)
+            ai.gpt_set_lr(gpt, 0.0005)
+            loss = ai.gpt_train(gpt, 15, 16)
+            ai.gpt_save(gpt, MODEL_PATH)
+            print($"[OGRENDI!] '{last_user_msg}' -> '{desired}' (Loss: {loss}, kaydedildi!)")
+            continue
+        }
+
+        last_user_msg = msg
+        set reply = ai.gpt_reply(gpt, msg, 48, temp)
+        print($"BENIM-GPT: {reply}")
+    }
+
+    ai.gpt_free(gpt)
+}

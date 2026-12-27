@@ -1,0 +1,6 @@
+source = "library.ar"
+output = "build/MyLibrary.dll"
+file_type = "dll"
+mode = "library"
+optimization = "release"
+target = "x86_64-pc-windows-msvc"

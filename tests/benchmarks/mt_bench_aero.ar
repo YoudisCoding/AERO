@@ -1,0 +1,35 @@
+use thread
+use time
+
+function compute_chunk(start: int64, count: int64) -> int64 {
+    set acc: int64 = 0
+    set i: int64 = start
+    set end: int64 = start + count
+    while i < end {
+        set v: int64 = (i * 3 + 7) ^ (i >> 2)
+        acc = acc + (v & 255)
+        i = i + 1
+    }
+    return acc
+}
+
+function worker0() { thread.atomic_add(1, compute_chunk(0, 50000000)) }
+function worker1() { thread.atomic_add(1, compute_chunk(50000000, 50000000)) }
+function worker2() { thread.atomic_add(1, compute_chunk(100000000, 50000000)) }
+function worker3() { thread.atomic_add(1, compute_chunk(150000000, 50000000)) }
+
+function main() {
+    set sink = thread.atomic_new(0)
+    set t0 = time.perf_ns()
+    set h0 = thread.spawn(worker0)
+    set h1 = thread.spawn(worker1)
+    set h2 = thread.spawn(worker2)
+    set h3 = thread.spawn(worker3)
+    thread.join(h0)
+    thread.join(h1)
+    thread.join(h2)
+    thread.join(h3)
+    set total = thread.atomic_load(sink)
+    set t1 = time.perf_ns()
+    print($"AERO 4-thread parallel(200M ops) ms: {((t1 - t0) as float64) / 1000000.0} (sink={total})")
+}

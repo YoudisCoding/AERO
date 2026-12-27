@@ -1,0 +1,44 @@
+// ============================================================================
+// AERO v0.5.0 — Sıfır `$` ve Sıfır Gereksiz `{ }` Sözdizimi Doğrulaması!
+// ============================================================================
+
+struct Oyuncu:
+    ad: string
+    can: int32
+
+enum Durum:
+    Hazir
+    Savasta
+
+function durum_yaz(o: Oyuncu):
+    print(!"Oyuncu: !o.ad | Can: !o.can")
+    if o.can >= 80:
+        print("Saglik cok iyi!")
+    else if o.can >= 30:
+        print("Dikkat! Canin azaliyor.")
+    else:
+        print("Kritik durum!")
+
+fn iki_kati(x: int) -> int => x * 2
+
+// function main() sarmalayıcısı bile gerekmez!
+set p = Oyuncu { ad: "Ahmet", can: 45 }
+durum_yaz(p)
+
+set seviye = if p.can >= 40: "Orta" else: "Dusuk"
+print(!"Seviye: !seviye | Iki kati: {iki_kati(p.can)}")
+
+// İç içe süslü parantezsiz if/else + loop testi
+set skor = 10
+if skor > 5:
+    if skor > 8:
+        print(!"Yuksek skor: !skor!!")
+else:
+    print("Dusuk skor")
+
+loop (3) as i:
+    print(!"Tur !i")
+
+match skor:
+    10 => print("Tam puan!")
+    _ => print("Diger")

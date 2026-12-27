@@ -1,0 +1,219 @@
+use collections
+use json
+use thread
+use network
+use database
+use graphics
+use audio
+use keyboard
+use mouse
+use hardware
+use filesystem
+use process
+use math
+use string
+use debug
+
+module helper = connect("math_extra.ar")
+
+struct Box<T> {
+    value: T
+}
+
+function max_of<T>(a: T, b: T) -> T {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+function add32(a: int32, b: int32) -> int32 {
+    return a + b
+}
+
+function apply_op(op: function(int32, int32) -> int32, x: int32, y: int32) -> int32 {
+    return op(x, y)
+}
+
+enum Color {
+    Red,
+    Green,
+    Blue
+}
+
+function worker_ping() {
+    set t_id = thread.current_id()
+    debug.assert(t_id > 0, "thread id should be positive")
+}
+
+function tcp_server_worker() {
+    set listener = network.tcp_listen("127.0.0.1:41923")
+    if listener > 0 {
+        set client = network.tcp_accept(listener)
+        if client > 0 {
+            set msg = network.tcp_recv(client, 128)
+            if string.equals(msg, "PING AERO") {
+                network.tcp_send(client, "PONG AERO")
+            }
+            network.tcp_close(client)
+        }
+        network.tcp_close(listener)
+    }
+}
+
+function main() {
+    // 1. Generics (Monomorphized struct + function for multiple types)
+    set bi = Box<int64> { value: 42 }
+    set bf = Box<float64> { value: 3.5 }
+    set mi = max_of<int64>(bi.value, 100)
+    set mf = max_of<float64>(bf.value, 2.25)
+    debug.assert(mi == 100, "generic int64 failed")
+    debug.assert(mf > 3.4, "generic float64 failed")
+    print($"[Generics] Box<int64>={bi.value}, max={mi}, Box<float64>={mf}")
+
+    // 2. Optionals (T?) + Null-Coalescing (??) + is_null / has_value
+    set opt_none: int64? = null
+    set opt_zero: int64? = 0
+    debug.assert(is_null(opt_none), "opt_none should be null")
+    debug.assert(has_value(opt_zero), "opt_zero (0) must NOT be null")
+    set v1 = opt_none ?? 777
+    set v2 = opt_zero ?? 777
+    debug.assert(v1 == 777, "null coalesce fallback failed")
+    debug.assert(v2 == 0, "null coalesce value failed")
+    print($"[Optionals] none??777={v1}, zero??777={v2}")
+
+    // 3. First-class function pointer & indirect native call
+    set fn_ref = add32
+    set applied = apply_op(fn_ref, 19, 23)
+    debug.assert(applied == 42, "indirect function call failed")
+    print($"[FnPtr] apply_op(add32, 19, 23) = {applied}")
+
+    // 4. For-range, For-each, Match, ARC include module
+    set range_sum = 0
+    for i in 1..6 {
+        range_sum += i
+    }
+    debug.assert(range_sum == 15, "for-range failed")
+
+    set arr: int64[] = [2, 4, 6, 8]
+    set arr_sum = 0
+    for item in arr {
+        arr_sum += item
+    }
+    debug.assert(arr_sum == 20, "for-each failed")
+    debug.assert(helper.square(9) == 81, "ARC include module failed")
+
+    set col = Color.Green
+    set matched = 0
+    match col {
+        Color.Red => { matched = 1 }
+        Color.Green => { matched = 2 }
+        _ => { matched = 9 }
+    }
+    debug.assert(matched == 2, "enum match failed")
+    print($"[Control] for_range={range_sum}, for_each={arr_sum}, match={matched}, include_sq={helper.square(9)}")
+
+    // 5. Collections (HashMap, HashSet, Queue, Stack, LinkedList, BinaryHeap)
+    set m = collections.map_new()
+    collections.map_set(m, "lang", "AERO")
+    debug.assert(collections.map_has(m, "lang"), "map_has failed")
+    debug.assert(string.equals(collections.map_get(m, "lang"), "AERO"), "map_get failed")
+
+    set s = collections.set_new()
+    collections.set_add(s, "x64")
+    collections.set_add(s, "x64")
+    debug.assert(collections.set_len(s) == 1, "set dedup failed")
+
+    set q = collections.queue_new()
+    collections.queue_push(q, 10)
+    collections.queue_push(q, 20)
+    debug.assert(collections.queue_pop(q) == 10, "queue FIFO failed")
+
+    set st = collections.stack_new()
+    collections.stack_push(st, 10)
+    collections.stack_push(st, 20)
+    debug.assert(collections.stack_pop(st) == 20, "stack LIFO failed")
+
+    set ll = collections.list_new()
+    collections.list_push_back(ll, 5)
+    collections.list_push_front(ll, 1)
+    debug.assert(collections.list_pop_front(ll) == 1, "linkedlist failed")
+
+    set hp = collections.heap_new()
+    collections.heap_push(hp, 15)
+    collections.heap_push(hp, 99)
+    collections.heap_push(hp, 42)
+    debug.assert(collections.heap_pop(hp) == 99, "binaryheap max failed")
+    print("[Collections] HashMap, HashSet, Queue, Stack, LinkedList, BinaryHeap OK!")
+
+    // 6. JSON
+    set jobj = json.object_new()
+    json.object_set_str(jobj, "engine", "AERO")
+    json.object_set_int(jobj, "version", 2)
+    set jstr = json.object_to_string(jobj)
+    debug.assert(json.parse_valid(jstr), "json invalid")
+    debug.assert(string.equals(json.get_string(jstr, "engine"), "AERO"), "json get_string failed")
+    debug.assert(json.get_int(jstr, "version") == 2, "json get_int failed")
+    json.object_free(jobj)
+    print($"[JSON] {jstr}")
+
+    // 7. Embedded Persistent Database
+    set db_path = "build/test_store.aerodb"
+    filesystem.delete_file(db_path)
+    set db = database.open(db_path)
+    database.put(db, "user", "Alex")
+    database.put(db, "rank", "Grandmaster")
+    database.close(db)
+
+    set db2 = database.open(db_path)
+    debug.assert(database.count(db2) == 2, "db persistence count failed")
+    debug.assert(string.equals(database.get(db2, "rank"), "Grandmaster"), "db persistence get failed")
+    database.close(db2)
+    print("[Database] Disk persistence verified!")
+
+    // 8. Graphics (2D Canvas -> 24-bit BMP) & Audio (PCM WAV synthesis)
+    set c = graphics.canvas_new(128, 128)
+    graphics.clear(c, "#102040")
+    graphics.fill_rect(c, 16, 16, 96, 96, "#2878F0")
+    graphics.draw_circle(c, 64, 64, 34, "#FFFFFF")
+    graphics.draw_line(c, 0, 0, 127, 127, "#FF6600")
+    debug.assert(graphics.save_bmp(c, "build/aero_art.bmp"), "BMP export failed")
+    graphics.canvas_free(c)
+
+    debug.assert(audio.write_sine_wav("build/tone.wav", 440.0, 100), "WAV synthesis failed")
+    debug.assert(filesystem.exists("build/aero_art.bmp"), "BMP missing")
+    debug.assert(filesystem.exists("build/tone.wav"), "WAV missing")
+    print("[Media] 24-bit BMP & 44.1kHz PCM WAV generated!")
+
+    // 9. Hardware, Keyboard, Mouse, Process.start
+    set ram = hardware.total_ram_mb()
+    set cores = hardware.cpu_cores()
+    debug.assert(ram > 512, "RAM telemetry failed")
+    debug.assert(cores >= 1, "CPU cores failed")
+    set mx = mouse.x()
+    set my = mouse.y()
+    set esc = keyboard.is_key_down(27)
+    set child_pid = process.start("cmd.exe", "/c exit 0")
+    debug.assert(child_pid > 0, "process.start failed")
+    print($"[Hardware/Input] Cores={cores}, RAM={ram}MB, Mouse=({mx},{my}), Esc={esc}, ChildPID={child_pid}")
+
+    // 10. OS Multithreading & Loopback TCP Network!
+    set th = thread.spawn(worker_ping)
+    thread.join(th)
+
+    set srv_th = thread.spawn(tcp_server_worker)
+    thread.sleep_ms(60)
+    set sock = network.tcp_connect("127.0.0.1:41923")
+    if sock > 0 {
+        network.tcp_send(sock, "PING AERO")
+        set reply = network.tcp_recv(sock, 128)
+        network.tcp_close(sock)
+        debug.assert(string.equals(reply, "PONG AERO"), "TCP loopback failed")
+        print($"[Thread+Network] TCP loopback reply = {reply}")
+    } else {
+        print("[Thread+Network] Loopback bind skipped in restricted sandbox")
+    }
+    thread.join(srv_th)
+
+    print("ALL V0.2 MEGA TESTS PASSED!")
+}

@@ -1,0 +1,23 @@
+use time
+
+struct Accumulator {
+    total: int64
+}
+
+function Accumulator.add_step(self, x: int64) {
+    self.total += (x * 3 + 7) % 97
+}
+
+function mix_val(x: int64, k: int64 = 13) -> int64 {
+    return (x ^ k) + (x & 31)
+}
+
+function main() {
+    set acc = Accumulator { total: 0 }
+    set t0 = time.perf_ns()
+    for i in 0..100000000 {
+        acc.add_step(mix_val(i))
+    }
+    set elapsed_ms = (time.perf_ns() - t0) as float64 / 1000000.0
+    print($"[AERO fn_call+method 100M] sum={acc.total} time={elapsed_ms} ms")
+}

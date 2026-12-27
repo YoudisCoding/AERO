@@ -1,0 +1,585 @@
+// ============================================================================
+// AERO-OS v0.4 HD — Smooth Non-Pixelated Frutiger Aero Graphics Compositor
+// - True HD 1280x720 / 1152x864 / 1024x768 32-bit VBE Linear Framebuffer
+// - Real 16-level Anti-Aliased Proportional Segoe UI Font (Turkish UTF-8!)
+// - HD 512x288 (16:9) Bilinear Photo Wallpapers + Live ATAPI Switcher
+// - Smooth Anti-Aliased Glass Orbs, Rounded Aero Glass Panels & Glass Tabs
+// ============================================================================
+
+use cpu
+module font = connect("font.ar")
+
+const BOOT_FB_ADDR: uint64     = 0x0500
+const BOOT_FB_W: uint64        = 0x0508
+const BOOT_FB_H: uint64        = 0x050C
+const BOOT_FB_PITCH: uint64    = 0x0510
+const BOOT_FB_OK: uint64       = 0x0515
+const BOOT_RAM_BYTES: uint64   = 0x0518
+const BOOT_WP_BASE_LBA: uint64 = 0x0520
+const BOOT_WP_IDX: uint64      = 0x0524
+const BOOT_WP_COUNT: uint64    = 0x0525
+const BOOT_WP_LOADED: uint64   = 0x0526
+
+const WP_RAW_ADDR: uint64     = 0x34000  // Boot-loaded 512x288 HD RGB565 (294,912B)
+
+const STATE_GFX_W: uint64     = 0x100060
+const STATE_GFX_H: uint64     = 0x100064
+const STATE_GFX_PITCH: uint64 = 0x100068
+const STATE_GFX_FB: uint64    = 0x100070
+const STATE_GFX_OK: uint64    = 0x100078
+const STATE_CUR_WP: uint64    = 0x100079
+const STATE_BACKBUF: uint64   = 0x1000C0
+const STATE_WPCACHE: uint64   = 0x1000C8
+const SCRATCH_GFX_NUM: uint64 = 0x101900
+
+fn backbuf() -> uint64 { return peek64(STATE_BACKBUF) }
+fn wpcache() -> uint64 { return peek64(STATE_WPCACHE) }
+
+export fn gfx_init() -> bool {
+    set ok: uint8 = peek8(BOOT_FB_OK)
+    poke8(STATE_GFX_OK, ok)
+    if ok == 0 { return false }
+    set fb: uint64 = peek64(BOOT_FB_ADDR)
+    set w: uint32 = peek32(BOOT_FB_W)
+    set h: uint32 = peek32(BOOT_FB_H)
+    set pitch: uint32 = peek32(BOOT_FB_PITCH)
+    if w == 0 || w > 1280 { w = 1024 }
+    if h == 0 || h > 900 { h = 768 }
+    if pitch == 0 { pitch = w * 4 }
+    poke64(STATE_GFX_FB, fb)
+    poke32(STATE_GFX_W, w)
+    poke32(STATE_GFX_H, h)
+    poke32(STATE_GFX_PITCH, pitch)
+    poke8(STATE_CUR_WP, peek8(BOOT_WP_IDX))
+
+    // Adaptive HD vs 8MB Eco buffer addresses
+    if peek64(BOOT_RAM_BYTES) >= 0x2000000 {
+        poke64(STATE_BACKBUF, 0x00400000) // 4 MiB..8 MiB
+        poke64(STATE_WPCACHE, 0x00800000) // 8 MiB..12 MiB
+    } else {
+        poke64(STATE_BACKBUF, 0x00200000)
+        poke64(STATE_WPCACHE, 0x003E0000)
+    }
+
+    cpu.memset32(backbuf(), 0x000A2840, (w as uint64) * (h as uint64))
+    return true
+}
+
+export fn gfx_ok() -> bool { return peek8(STATE_GFX_OK) != 0 }
+export fn gfx_w() -> int32 { return peek32(STATE_GFX_W) as int32 }
+export fn gfx_h() -> int32 { return peek32(STATE_GFX_H) as int32 }
+export fn gfx_cur_wp() -> uint8 { return peek8(STATE_CUR_WP) }
+
+export fn gfx_present() {
+    set fb: uint64 = peek64(STATE_GFX_FB)
+    set bb: uint64 = backbuf()
+    set w: uint64 = peek32(STATE_GFX_W) as uint64
+    set h: uint64 = peek32(STATE_GFX_H) as uint64
+    set pitch: uint64 = peek32(STATE_GFX_PITCH) as uint64
+    set row_bytes: uint64 = w * 4
+    if pitch == row_bytes {
+        cpu.memcpy64(fb, bb, (w * h) >> 1)
+    } else {
+        set y: uint64 = 0
+        set qwords: uint64 = w >> 1
+        while y < h {
+            cpu.memcpy64(fb + y * pitch, bb + y * row_bytes, qwords)
+            y = y + 1
+        }
+    }
+}
+
+export fn gfx_restore_wallpaper() {
+    set w: uint64 = peek32(STATE_GFX_W) as uint64
+    set h: uint64 = peek32(STATE_GFX_H) as uint64
+    cpu.memcpy64(backbuf(), wpcache(), (w * h) >> 1)
+}
+
+export fn gfx_blend(bg: uint32, fg: uint32, alpha: uint32) -> uint32 {
+    if alpha >= 254 { return fg }
+    if alpha == 0 { return bg }
+    set inv: uint32 = 255 - alpha
+    set rr: uint32 = (((fg >> 16) & 255) * alpha + ((bg >> 16) & 255) * inv) >> 8
+    set rg: uint32 = (((fg >> 8) & 255) * alpha + ((bg >> 8) & 255) * inv) >> 8
+    set rb: uint32 = ((fg & 255) * alpha + (bg & 255) * inv) >> 8
+    return (rr << 16) | (rg << 8) | rb
+}
+
+export fn gfx_pixel(x: int32, y: int32, col: uint32) {
+    set w: int32 = gfx_w()
+    set h: int32 = gfx_h()
+    if x < 0 || y < 0 || x >= w || y >= h { return }
+    poke32(backbuf() + (((y * w + x) as uint64) << 2), col)
+}
+
+export fn gfx_pixel_alpha(x: int32, y: int32, col: uint32, alpha: uint32) {
+    set w: int32 = gfx_w()
+    set h: int32 = gfx_h()
+    if x < 0 || y < 0 || x >= w || y >= h { return }
+    set addr: uint64 = backbuf() + (((y * w + x) as uint64) << 2)
+    poke32(addr, gfx_blend(peek32(addr), col, alpha))
+}
+
+export fn gfx_fill_rect(x: int32, y: int32, rw: int32, rh: int32, col: uint32) {
+    set sw: int32 = gfx_w(); set sh: int32 = gfx_h(); set bb: uint64 = backbuf()
+    set x0: int32 = x < 0 ? 0 : x
+    set y0: int32 = y < 0 ? 0 : y
+    set x1: int32 = (x + rw) > sw ? sw : (x + rw)
+    set y1: int32 = (y + rh) > sh ? sh : (y + rh)
+    if x0 >= x1 || y0 >= y1 { return }
+    set span: uint64 = (x1 - x0) as uint64
+    set row: int32 = y0
+    while row < y1 {
+        cpu.memset32(bb + (((row * sw + x0) as uint64) << 2), col, span)
+        row = row + 1
+    }
+}
+
+export fn gfx_alpha_rect(x: int32, y: int32, rw: int32, rh: int32, col: uint32, alpha: uint32) {
+    set sw: int32 = gfx_w(); set sh: int32 = gfx_h(); set bb: uint64 = backbuf()
+    set x0: int32 = x < 0 ? 0 : x
+    set y0: int32 = y < 0 ? 0 : y
+    set x1: int32 = (x + rw) > sw ? sw : (x + rw)
+    set y1: int32 = (y + rh) > sh ? sh : (y + rh)
+    if x0 >= x1 || y0 >= y1 { return }
+    set row: int32 = y0
+    while row < y1 {
+        set col_x: int32 = x0
+        set base: uint64 = bb + (((row * sw) as uint64) << 2)
+        while col_x < x1 {
+            set addr: uint64 = base + ((col_x as uint64) << 2)
+            poke32(addr, gfx_blend(peek32(addr), col, alpha))
+            col_x = col_x + 1
+        }
+        row = row + 1
+    }
+}
+
+export fn gfx_grad_v(x: int32, y: int32, rw: int32, rh: int32, c_top: uint32, c_bot: uint32) {
+    if rh <= 0 || rw <= 0 { return }
+    set r0: int32 = ((c_top >> 16) & 255) as int32
+    set g0: int32 = ((c_top >> 8) & 255) as int32
+    set b0: int32 = (c_top & 255) as int32
+    set r1: int32 = ((c_bot >> 16) & 255) as int32
+    set g1: int32 = ((c_bot >> 8) & 255) as int32
+    set b1: int32 = (c_bot & 255) as int32
+    set sw: int32 = gfx_w(); set sh: int32 = gfx_h(); set bb: uint64 = backbuf()
+    set x0: int32 = x < 0 ? 0 : x
+    set x1: int32 = (x + rw) > sw ? sw : (x + rw)
+    if x0 >= x1 { return }
+    set span: uint64 = (x1 - x0) as uint64
+    set i: int32 = 0
+    while i < rh {
+        set py: int32 = y + i
+        if py >= 0 && py < sh {
+            set r: uint32 = (r0 + ((r1 - r0) * i) / rh) as uint32
+            set g: uint32 = (g0 + ((g1 - g0) * i) / rh) as uint32
+            set b: uint32 = (b0 + ((b1 - b0) * i) / rh) as uint32
+            cpu.memset32(bb + (((py * sw + x0) as uint64) << 2), (r << 16) | (g << 8) | b, span)
+        }
+        i = i + 1
+    }
+}
+
+export fn gfx_rect_outline(x: int32, y: int32, rw: int32, rh: int32, col: uint32) {
+    gfx_fill_rect(x, y, rw, 1, col)
+    gfx_fill_rect(x, y + rh - 1, rw, 1, col)
+    gfx_fill_rect(x, y, 1, rh, col)
+    gfx_fill_rect(x + rw - 1, y, 1, rh, col)
+}
+
+// Smooth Anti-Aliased Translucent Frutiger Aero Glass Window Panel
+export fn gfx_glass_panel(x: int32, y: int32, rw: int32, rh: int32, tint: uint32, alpha: uint32) {
+    // Soft 3-stage Vista/Windows 7 drop shadow
+    gfx_alpha_rect(x + 8, y + 8, rw, rh, 0x00000A14, 28)
+    gfx_alpha_rect(x + 4, y + 5, rw, rh, 0x00000A14, 48)
+    gfx_alpha_rect(x + 2, y + 2, rw, rh, 0x00000A14, 55)
+
+    // Smooth 5px rounded top & bottom silhouette
+    gfx_alpha_rect(x + 5, y, rw - 10, 1, tint, alpha)
+    gfx_alpha_rect(x + 3, y + 1, rw - 6, 1, tint, alpha)
+    gfx_alpha_rect(x + 2, y + 2, rw - 4, 1, tint, alpha)
+    gfx_alpha_rect(x + 1, y + 3, rw - 2, 2, tint, alpha)
+    gfx_alpha_rect(x, y + 5, rw, rh - 10, tint, alpha)
+    gfx_alpha_rect(x + 1, y + rh - 5, rw - 2, 2, tint, alpha)
+    gfx_alpha_rect(x + 2, y + rh - 3, rw - 4, 1, tint, alpha)
+    gfx_alpha_rect(x + 3, y + rh - 2, rw - 6, 1, tint, alpha)
+    gfx_alpha_rect(x + 5, y + rh - 1, rw - 10, 1, tint, alpha)
+
+    // Soft glass reflection sheen on upper portion
+    set sheen_h: int32 = rh > 50 ? 28 : (rh / 2)
+    gfx_alpha_rect(x + 3, y + 2, rw - 6, sheen_h, 0x00FFFFFF, 44)
+    // Specular inner highlight + outer cyan-navy border
+    gfx_fill_rect(x + 5, y + 1, rw - 10, 1, 0x00E4F8FF)
+    gfx_fill_rect(x + 5, y + rh - 2, rw - 10, 1, 0x0088CEF0)
+    gfx_fill_rect(x + 1, y + 5, 1, rh - 10, 0x00C2ECFF)
+    gfx_fill_rect(x + rw - 2, y + 5, 1, rh - 10, 0x00C2ECFF)
+    gfx_fill_rect(x + 5, y, rw - 10, 1, 0x000E466E)
+    gfx_fill_rect(x + 5, y + rh - 1, rw - 10, 1, 0x000E466E)
+    gfx_fill_rect(x, y + 5, 1, rh - 10, 0x000E466E)
+    gfx_fill_rect(x + rw - 1, y + 5, 1, rh - 10, 0x000E466E)
+}
+
+// Smooth Curved Translucent Aero Glass Tab
+export fn gfx_glass_tab(x: int32, y: int32, rw: int32, rh: int32, active: bool, hovered: bool) {
+    set tint: uint32 = active ? 0x00F4FBFF : (hovered ? 0x0084DAFF : 0x003492D4)
+    set a: uint32 = active ? 242 : (hovered ? 185 : 140)
+    gfx_alpha_rect(x + 5, y, rw - 10, 1, tint, a)
+    gfx_alpha_rect(x + 3, y + 1, rw - 6, 1, tint, a)
+    gfx_alpha_rect(x + 2, y + 2, rw - 4, 2, tint, a)
+    gfx_alpha_rect(x + 1, y + 4, rw - 2, 2, tint, a)
+    gfx_alpha_rect(x, y + 6, rw, rh - 6, tint, a)
+    gfx_alpha_rect(x + 3, y + 2, rw - 6, rh / 2, 0x00FFFFFF, active ? 75 : 55)
+    set bdr: uint32 = active ? 0x00FFFFFF : 0x00A6EAFF
+    gfx_fill_rect(x + 5, y, rw - 10, 1, bdr)
+    gfx_fill_rect(x, y + 6, 1, rh - 6, bdr)
+    gfx_fill_rect(x + rw - 1, y + 6, 1, rh - 6, bdr)
+}
+
+// Smooth Glossy Frutiger Aero Pill Button with Centered Anti-Aliased Segoe UI Label!
+export fn gfx_aero_button(x: int32, y: int32, rw: int32, rh: int32, top_col: uint32, bot_col: uint32, label: string, hovered: bool) {
+    set c1: uint32 = hovered ? gfx_blend(top_col, 0x00FFFFFF, 65) : top_col
+    set c2: uint32 = hovered ? gfx_blend(bot_col, 0x00FFFFFF, 40) : bot_col
+    set half: int32 = rh / 2
+    gfx_grad_v(x + 3, y + 1, rw - 6, half, gfx_blend(c1, 0x00FFFFFF, 100), c1)
+    gfx_grad_v(x + 1, y + 1 + half, rw - 2, rh - half - 2, c2, gfx_blend(c2, 0x00D0FAFF, 50))
+    set rim: uint32 = hovered ? 0x00FFFFFF : 0x000E4C78
+    gfx_fill_rect(x + 3, y, rw - 6, 1, rim)
+    gfx_fill_rect(x + 3, y + rh - 1, rw - 6, 1, rim)
+    gfx_fill_rect(x, y + 3, 1, rh - 6, rim)
+    gfx_fill_rect(x + rw - 1, y + 3, 1, rh - 6, rim)
+    gfx_fill_rect(x + 3, y + 1, rw - 6, 1, 0x00ECFCFF)
+
+    set tw: int32 = gfx_text_width(label)
+    set tx: int32 = x + (rw - tw) / 2
+    set ty: int32 = y + (rh - 16) / 2
+    gfx_draw_text(tx + 1, ty + 1, label, 0x00072034)
+    gfx_draw_text(tx, ty, label, 0x00FFFFFF)
+}
+
+// Smooth Anti-Aliased Glossy Glass Sphere (ZERO jagged stairstep edges!)
+export fn gfx_circle_glossy(cx: int32, cy: int32, r: int32, top_col: uint32, bot_col: uint32) {
+    set rr: int32 = r * r
+    set soft_band: int32 = 2 * r + 1
+    set dy: int32 = 0 - r - 1
+    while dy <= r + 1 {
+        set t: uint32 = ((((dy + r) < 0 ? 0 : (dy + r)) * 255) / (2 * r + 1)) as uint32
+        if t > 255 { t = 255 }
+        set row_col: uint32 = gfx_blend(top_col, bot_col, t)
+        set dx: int32 = 0 - r - 1
+        while dx <= r + 1 {
+            set d2: int32 = dx * dx + dy * dy
+            if d2 <= rr + soft_band {
+                set c: uint32 = row_col
+                if dy < 0 && d2 < (rr * 68) / 100 {
+                    c = gfx_blend(c, 0x00FFFFFF, 85) // upper glossy dome highlight
+                }
+                if d2 <= rr - soft_band {
+                    gfx_pixel(cx + dx, cy + dy, c)
+                } else {
+                    // Smooth 1px anti-aliased edge feathering!
+                    set edge: int32 = (rr + soft_band) - d2
+                    set a: uint32 = ((edge * 255) / (2 * soft_band)) as uint32
+                    if a > 255 { a = 255 }
+                    gfx_pixel_alpha(cx + dx, cy + dy, c, a)
+                }
+            }
+            dx = dx + 1
+        }
+        dy = dy + 1
+    }
+}
+
+export fn gfx_circle_fill(cx: int32, cy: int32, r: int32, col: uint32) {
+    gfx_circle_glossy(cx, cy, r, col, col)
+}
+
+// ============================================================================
+// HD 512x288 (16:9) BILINEAR PHOTO WALLPAPER DECODER + LIVE ATAPI SWITCHER
+// ============================================================================
+
+fn unpack_r(p: uint16) -> uint32 { return (((p >> 8) & 0xF8) | ((p >> 13) & 0x07)) as uint32 }
+fn unpack_g(p: uint16) -> uint32 { return (((p >> 3) & 0xFC) | ((p >> 9) & 0x03)) as uint32 }
+fn unpack_b(p: uint16) -> uint32 { return (((p << 3) & 0xF8) | ((p >> 2) & 0x07)) as uint32 }
+
+export fn gfx_decode_raw_wallpaper() {
+    set w: int32 = gfx_w()
+    set h: int32 = gfx_h()
+    set sw: int32 = 512
+    set sh: int32 = 288
+    set dst_base: uint64 = wpcache()
+    set dy: int32 = 0
+    while dy < h {
+        set fy: int32 = (dy * (sh - 1) * 256) / (h - 1)
+        set sy: int32 = fy >> 8
+        set ty: uint32 = (fy & 255) as uint32
+        set ity: uint32 = 256 - ty
+        set sy1: int32 = sy + 1 < sh ? (sy + 1) : sy
+        set row0: uint64 = WP_RAW_ADDR + (((sy * sw) as uint64) << 1)
+        set row1: uint64 = WP_RAW_ADDR + (((sy1 * sw) as uint64) << 1)
+        set dst_row: uint64 = dst_base + (((dy * w) as uint64) << 2)
+
+        set dx: int32 = 0
+        while dx < w {
+            set fx: int32 = (dx * (sw - 1) * 256) / (w - 1)
+            set sx: int32 = fx >> 8
+            set tx: uint32 = (fx & 255) as uint32
+            set itx: uint32 = 256 - tx
+            set sx1: int32 = sx + 1 < sw ? (sx + 1) : sx
+
+            set p00: uint16 = peek16(row0 + ((sx as uint64) << 1))
+            set p10: uint16 = peek16(row0 + ((sx1 as uint64) << 1))
+            set p01: uint16 = peek16(row1 + ((sx as uint64) << 1))
+            set p11: uint16 = peek16(row1 + ((sx1 as uint64) << 1))
+
+            set r0: uint32 = (unpack_r(p00) * itx + unpack_r(p10) * tx) >> 8
+            set r1: uint32 = (unpack_r(p01) * itx + unpack_r(p11) * tx) >> 8
+            set rf: uint32 = (r0 * ity + r1 * ty) >> 8
+
+            set g0: uint32 = (unpack_g(p00) * itx + unpack_g(p10) * tx) >> 8
+            set g1: uint32 = (unpack_g(p01) * itx + unpack_g(p11) * tx) >> 8
+            set gf: uint32 = (g0 * ity + g1 * ty) >> 8
+
+            set b0: uint32 = (unpack_b(p00) * itx + unpack_b(p10) * tx) >> 8
+            set b1: uint32 = (unpack_b(p01) * itx + unpack_b(p11) * tx) >> 8
+            set bf: uint32 = (b0 * ity + b1 * ty) >> 8
+
+            poke32(dst_row + ((dx as uint64) << 2), (rf << 16) | (gf << 8) | bf)
+            dx = dx + 1
+        }
+        dy = dy + 1
+    }
+}
+
+fn atapi_read_one(base: uint16, slave: byte, lba: uint32, dst: uint64) -> bool {
+    cpu.out8(base + 6, slave != 0 ? 0xB0 : 0xA0)
+    cpu.io_wait(); cpu.io_wait(); cpu.io_wait(); cpu.io_wait()
+    set st: byte = cpu.in8(base + 7)
+    if st == 0xFF || st == 0x00 { return false }
+    cpu.out8(base + 1, 0); cpu.out8(base + 4, 0); cpu.out8(base + 5, 8); cpu.out8(base + 7, 0xA0)
+    set w1: int32 = 0
+    while (cpu.in8(base + 7) & 0x80) != 0 && w1 < 100000 { w1 = w1 + 1 }
+    if (cpu.in8(base + 7) & 0x08) == 0 { return false }
+    cpu.out16(base, 0x00A8)
+    cpu.out16(base, ((((lba >> 16) & 255) << 8) | ((lba >> 24) & 255)) as uint16)
+    cpu.out16(base, (((lba & 255) << 8) | ((lba >> 8) & 255)) as uint16)
+    cpu.out16(base, 0x0000); cpu.out16(base, 0x0100); cpu.out16(base, 0x0000)
+    set w2: int32 = 0
+    while w2 < 300000 {
+        set s2: byte = cpu.in8(base + 7)
+        if (s2 & 0x01) != 0 { return false }
+        if (s2 & 0x80) == 0 && (s2 & 0x08) != 0 { break }
+        w2 = w2 + 1
+    }
+    if (cpu.in8(base + 7) & 0x08) == 0 { return false }
+    set i: uint64 = 0
+    while i < 1024 { poke16(dst + (i << 1), cpu.in16(base)); i = i + 1 }
+    return true
+}
+
+export fn gfx_next_wallpaper() -> bool {
+    set cnt: uint8 = peek8(BOOT_WP_COUNT)
+    set base_lba: uint32 = peek32(BOOT_WP_BASE_LBA)
+    if cnt <= 1 || base_lba == 0 { return false }
+    set next: uint8 = (peek8(STATE_CUR_WP) + 1) % cnt
+    set start_lba: uint32 = base_lba + ((next as uint32) * 144)
+
+    set io: uint16 = 0; set slv: byte = 0
+    if atapi_read_one(0x170, 0, start_lba, WP_RAW_ADDR) { io = 0x170; slv = 0 }
+    else if atapi_read_one(0x1F0, 1, start_lba, WP_RAW_ADDR) { io = 0x1F0; slv = 1 }
+    else if atapi_read_one(0x170, 1, start_lba, WP_RAW_ADDR) { io = 0x170; slv = 1 }
+    else if atapi_read_one(0x1F0, 0, start_lba, WP_RAW_ADDR) { io = 0x1F0; slv = 0 }
+    else { return false }
+
+    set sec: uint32 = 1
+    while sec < 144 {
+        if !atapi_read_one(io, slv, start_lba + sec, WP_RAW_ADDR + ((sec as uint64) * 2048)) { return false }
+        sec = sec + 1
+    }
+    poke8(STATE_CUR_WP, next)
+    gfx_decode_raw_wallpaper()
+    return true
+}
+
+export fn gfx_build_wallpaper() {
+    if peek8(BOOT_WP_LOADED) != 0 {
+        gfx_decode_raw_wallpaper()
+        return
+    }
+    set w: int32 = gfx_w(); set h: int32 = gfx_h()
+    gfx_grad_v(0, 0, w, (h * 60) / 100, 0x000050B0, 0x00A8F4FF)
+    gfx_grad_v(0, (h * 60) / 100, w, h - (h * 60) / 100, 0x005CE82C, 0x0014841E)
+    cpu.memcpy64(wpcache(), backbuf(), ((w as uint64) * (h as uint64)) >> 1)
+}
+
+// ============================================================================
+// REAL ANTI-ALIASED PROPORTIONAL SEGOE UI TEXT RENDERER (10x16, 16-LEVEL AA!)
+// ============================================================================
+
+fn decode_utf8_tr(b0: byte, b1: byte) -> byte {
+    if b0 == 0xC3 {
+        if b1 == 0xA7 { return 128 }
+        if b1 == 0x87 { return 129 }
+        if b1 == 0xB6 { return 134 }
+        if b1 == 0x96 { return 135 }
+        if b1 == 0xBC { return 138 }
+        if b1 == 0x9C { return 139 }
+    }
+    if b0 == 0xC4 {
+        if b1 == 0x9F { return 130 }
+        if b1 == 0x9E { return 131 }
+        if b1 == 0xB1 { return 132 }
+        if b1 == 0xB0 { return 133 }
+    }
+    if b0 == 0xC5 {
+        if b1 == 0x9F { return 136 }
+        if b1 == 0x9E { return 137 }
+    }
+    return 63
+}
+
+export fn gfx_draw_char(x: int32, y: int32, ch: byte, col: uint32) -> int32 {
+    set gy: int32 = 0
+    while gy < 16 {
+        set gx: int32 = 0
+        while gx < 12 {
+            set a: uint32 = font.font_alpha(ch, gx, gy)
+            if a == 255 {
+                gfx_pixel(x + gx, y + gy, col)
+            } else if a > 0 {
+                gfx_pixel_alpha(x + gx, y + gy, col, a)
+            }
+            gx = gx + 1
+        }
+        gy = gy + 1
+    }
+    return font.font_advance(ch)
+}
+
+export fn gfx_text_width(s: string) -> int32 {
+    set ptr: uint64 = s as uint64
+    set i: uint64 = 0
+    set w: int32 = 0
+    while true {
+        set b0: byte = peek8(ptr + i)
+        if b0 == 0 { break }
+        if b0 >= 0xE0 && peek8(ptr + i + 1) != 0 && peek8(ptr + i + 2) != 0 {
+            w = w + font.font_advance(45)
+            i = i + 3
+        } else if b0 >= 0xC2 {
+            set b1: byte = peek8(ptr + i + 1)
+            if b1 == 0 { break }
+            w = w + font.font_advance(decode_utf8_tr(b0, b1))
+            i = i + 2
+        } else {
+            w = w + font.font_advance(b0)
+            i = i + 1
+        }
+    }
+    return w
+}
+
+export fn gfx_buf_width(addr: uint64, len: uint64) -> int32 {
+    set i: uint64 = 0
+    set w: int32 = 0
+    while i < len {
+        set b0: byte = peek8(addr + i)
+        if b0 == 0 { break }
+        if b0 >= 0xE0 && i + 2 < len {
+            w = w + font.font_advance(45)
+            i = i + 3
+        } else if b0 >= 0xC2 && i + 1 < len {
+            w = w + font.font_advance(decode_utf8_tr(b0, peek8(addr + i + 1)))
+            i = i + 2
+        } else {
+            w = w + font.font_advance(b0)
+            i = i + 1
+        }
+    }
+    return w
+}
+
+export fn gfx_draw_text(x: int32, y: int32, s: string, col: uint32) {
+    set ptr: uint64 = s as uint64
+    set i: uint64 = 0
+    set cx: int32 = x
+    while true {
+        set b0: byte = peek8(ptr + i)
+        if b0 == 0 { break }
+        if b0 >= 0xE0 && peek8(ptr + i + 1) != 0 && peek8(ptr + i + 2) != 0 {
+            cx = cx + gfx_draw_char(cx, y, 45, col)
+            i = i + 3
+        } else if b0 >= 0xC2 {
+            set b1: byte = peek8(ptr + i + 1)
+            if b1 == 0 { break }
+            cx = cx + gfx_draw_char(cx, y, decode_utf8_tr(b0, b1), col)
+            i = i + 2
+        } else {
+            cx = cx + gfx_draw_char(cx, y, b0, col)
+            i = i + 1
+        }
+    }
+}
+
+// Crisp Semibold Heading (zero blocky 2x scaling — smooth Windows 7 Segoe UI Bold!)
+export fn gfx_draw_bold(x: int32, y: int32, s: string, col: uint32) {
+    gfx_draw_text(x, y, s, col)
+    gfx_draw_text(x + 1, y, s, col)
+}
+
+export fn gfx_draw_buf(x: int32, y: int32, addr: uint64, len: uint64, col: uint32) -> int32 {
+    set i: uint64 = 0
+    set cx: int32 = x
+    while i < len {
+        set b0: byte = peek8(addr + i)
+        if b0 == 0 { break }
+        if b0 >= 0xC2 && i + 1 < len {
+            cx = cx + gfx_draw_char(cx, y, decode_utf8_tr(b0, peek8(addr + i + 1)), col)
+            i = i + 2
+        } else {
+            cx = cx + gfx_draw_char(cx, y, b0, col)
+            i = i + 1
+        }
+    }
+    return cx
+}
+
+export fn gfx_draw_uint(x: int32, y: int32, val: uint64, col: uint32) -> int32 {
+    if val == 0 { return x + gfx_draw_char(x, y, 48, col) }
+    set n: uint64 = val
+    set cnt: uint64 = 0
+    while n > 0 && cnt < 24 {
+        poke8(SCRATCH_GFX_NUM + cnt, ((n % 10) + 48) as uint8)
+        cnt = cnt + 1
+        n = n / 10
+    }
+    set cx: int32 = x
+    while cnt > 0 {
+        cnt = cnt - 1
+        cx = cx + gfx_draw_char(cx, y, peek8(SCRATCH_GFX_NUM + cnt), col)
+    }
+    return cx
+}
+
+export fn gfx_draw_hex_byte(x: int32, y: int32, b: byte, col: uint32) -> int32 {
+    set hi: byte = (b >> 4) & 15
+    set lo: byte = b & 15
+    set x1: int32 = x + gfx_draw_char(x, y, hi < 10 ? (hi + 48) : (hi - 10 + 65), col)
+    return x1 + gfx_draw_char(x1, y, lo < 10 ? (lo + 48) : (lo - 10 + 65), col)
+}
+
+// Smooth High-Res Windows Aero Pointer Cursor (18px tall with soft shadow!)
+export fn gfx_draw_cursor(mx: int32, my: int32) {
+    set r: int32 = 0
+    while r < 18 {
+        set width: int32 = r < 12 ? (r + 1) : (18 - r)
+        set c: int32 = 0
+        while c <= width {
+            set is_edge: bool = c == 0 || c == width || r == 17 || (r == 11 && c > 5)
+            gfx_pixel_alpha(mx + c + 2, my + r + 2, 0x00000D18, 70)
+            gfx_pixel(mx + c, my + r, is_edge ? 0x00081828 : 0x00FFFFFF)
+            c = c + 1
+        }
+        r = r + 1
+    }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "aero_ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aero_diagnostics = { path = "../diagnostics" }
+aero_ast = { path = "../ast" }
+aero_types = { path = "../types" }
+aero_semantic = { path = "../semantic" }

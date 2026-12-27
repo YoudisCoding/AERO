@@ -1,0 +1,36 @@
+# Rust build artifacts
+/target/
+/target_v050/
+**/target/
+
+# AERO compiled outputs & local scratch artifacts
+/build/
+**/build/
+/installer/dist/
+/aero-os-linux/
+*.exe
+*.dll
+*.sys
+*.obj
+*.lib
+*.pdb
+*.exp
+*.ilk
+*.vsix
+*.iso
+*.vdi
+*.img
+*.aerogpt
+*.aeromodel
+*.aerodb
+*.wav
+*.bmp
+*.bin
+*.o
+*.ll
+
+# IDE & OS temporary files
+.DS_Store
+Thumbs.db
+.vscode/
+*.log

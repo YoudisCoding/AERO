@@ -1,0 +1,39 @@
+{
+  "ARC Console EXE": {
+    "prefix": "arc-exe",
+    "body": [
+      "source = \"${1:src/main.ar}\"",
+      "output = \"${2:build/App.exe}\"",
+      "file_type = \"exe\"",
+      "mode = \"console\"",
+      "optimization = \"release\"",
+      "target = \"x86_64-pc-windows-msvc\""
+    ],
+    "description": "ARC configuration for Windows Console EXE"
+  },
+  "ARC GUI EXE": {
+    "prefix": "arc-gui",
+    "body": [
+      "source = \"${1:src/main.ar}\"",
+      "icon = \"${2:assets/app.ico}\"",
+      "output = \"${3:build/MyApp.exe}\"",
+      "file_type = \"exe\"",
+      "mode = \"gui\"",
+      "optimization = \"release\"",
+      "target = \"x86_64-pc-windows-msvc\""
+    ],
+    "description": "ARC configuration for Windows GUI EXE"
+  },
+  "ARC DLL": {
+    "prefix": "arc-dll",
+    "body": [
+      "source = \"${1:src/library.ar}\"",
+      "output = \"${2:build/MyLibrary.dll}\"",
+      "file_type = \"dll\"",
+      "mode = \"library\"",
+      "optimization = \"release\"",
+      "target = \"x86_64-pc-windows-msvc\""
+    ],
+    "description": "ARC configuration for Windows PE DLL"
+  }
+}

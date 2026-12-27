@@ -1,0 +1,10 @@
+// ============================================================================
+// AERO NATIVE WINDOWS DLL (.dll) & OBJECT (.obj) ORNEGI
+// C/C++/C#/Python ve diger AERO programlarindan dogrudan cagrilabilir C-ABI!
+// ============================================================================
+
+export fn aero_add(a: int32, b: int32) -> int32 => a + b
+
+export fn aero_mul(a: int64, b: int64) -> int64 => a * b
+
+export fn aero_pow2(n: int64) -> int64 => 1 << n

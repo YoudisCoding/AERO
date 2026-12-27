@@ -1,0 +1,98 @@
+use math
+use string
+use filesystem
+use system
+use process
+use memory
+use time
+use random
+use debug
+
+module calculator = connect("modules/calculator.ar")
+
+struct Player {
+    name: string
+    health: int32
+    score: int32
+}
+
+enum Status {
+    Idle,
+    Running,
+    Done
+}
+
+function classify(score: int32) -> string {
+    if score >= 90 {
+        return "Excellent"
+    } else if score >= 50 {
+        return "Passed"
+    } else {
+        return "Failed"
+    }
+}
+
+function main() {
+    // Module call
+    set sum = calculator.add(10, 20)
+    set prod = calculator.multiply(6, 7)
+    debug.assert(sum == 30, "calculator.add failed")
+    debug.assert(prod == 42, "calculator.multiply failed")
+    print("Module:", sum, prod)
+
+    // Structs & field updates
+    set player = Player {
+        name: "Alex",
+        health: 100,
+        score: 95
+    }
+    player.health -= 15
+    debug.assert(player.health == 85, "struct mutation failed")
+    print("Player:", player.name, player.health, classify(player.score))
+
+    // Maps (zero-cost compile-time fields)
+    set user = {
+        name: "AERO",
+        age: 18
+    }
+    debug.assert(user.age == 18, "map field failed")
+    print("Map:", user.name, user.age)
+
+    // Arrays (contiguous native memory)
+    set numbers: int32[] = [10, 20, 30, 40]
+    numbers.push(50)
+    debug.assert(numbers.len() == 5, "array len failed")
+    debug.assert(numbers[0] == 10, "array idx 0 failed")
+    debug.assert(numbers[4] == 50, "array idx 4 failed")
+    print("Array:", numbers[0], numbers[4], numbers.len())
+
+    // Loops: loop (N) as i & while
+    set total = 0
+    loop (10) as i {
+        total += i
+    }
+    debug.assert(total == 45, "loop sum failed")
+
+    set count = 0
+    while count < 5 {
+        count = count + 1
+    }
+    debug.assert(count == 5, "while failed")
+    print("Loops:", total, count)
+
+    // Stdlib: math, string, system, process, filesystem, add file
+    set root = math.sqrt(144.0)
+    print("Math sqrt(144):", root)
+    print("String upper:", string.upper("aero native"))
+    print("System:", system.os_name(), system.arch(), system.cpu_count())
+    print("PID:", process.current_pid())
+
+    set created_path = "build/aero_added_test.txt"
+    filesystem.delete_file(created_path)
+    add file to: (created_path)
+    debug.assert(filesystem.exists(created_path), "add file failed")
+    filesystem.write_text(created_path, "Written by native AERO EXE")
+    print("File:", filesystem.read_text(created_path))
+
+    print("ALL FULL_LANGUAGE CHECKS PASSED!")
+}

@@ -1,0 +1,12 @@
+[package]
+name = "arc_validator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aero_diagnostics = { path = "../../compiler/diagnostics" }
+arc_parser = { path = "../parser" }
+
+[dev-dependencies]
+arc_lexer = { path = "../lexer" }

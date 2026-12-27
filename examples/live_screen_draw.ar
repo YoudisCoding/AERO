@@ -1,0 +1,83 @@
+use graphics
+use time
+
+const WIDTH: int32 = 640
+const HEIGHT: int32 = 420
+
+struct Ball {
+    x: int32
+    y: int32
+    vx: int32
+    vy: int32
+    radius: int32
+    color: string
+}
+
+function make_ball(x: int32, y: int32, vx: int32, vy: int32, radius: int32 = 24, color: string = "#38BDF8") -> Ball {
+    return Ball {
+        x: x,
+        y: y,
+        vx: vx,
+        vy: vy,
+        radius: radius,
+        color: color
+    }
+}
+
+function Ball.step(self) {
+    self.x += self.vx
+    self.y += self.vy
+    if self.x - self.radius < 16 or self.x + self.radius > WIDTH - 16 {
+        self.vx = -self.vx
+    }
+    if self.y - self.radius < 54 or self.y + self.radius > HEIGHT - 16 {
+        self.vy = -self.vy
+    }
+}
+
+function Ball.draw(self, win: int64) {
+    graphics.draw_circle(win, self.x, self.y, self.radius, self.color)
+    graphics.draw_circle(win, self.x - 6, self.y - 6, 5, "#FFFFFF")
+}
+
+function draw_hud(win: int64, title: string = "AERO LIVE SCREEN ENGINE", frame: int64 = 0) {
+    graphics.draw_rect(win, 12, 50, WIDTH - 24, HEIGHT - 62, "#334155")
+    graphics.draw_text(win, 18, 16, title, "#38BDF8")
+    graphics.draw_text(win, 460, 16, $"FRAME {frame}", "#94A3B8")
+}
+
+function main() {
+    set win = graphics.window("AERO Canli Ekran Cizimi (ESC veya X ile kapat)", WIDTH, HEIGHT)
+    set b1 = make_ball(140, 160, 5, 4)
+    set b2 = make_ball(420, 260, -4, 5, 30, "#F97316")
+    set frame = 0
+
+    while graphics.is_open(win) {
+        graphics.clear(win, "#0B1120")
+
+        b1.step()
+        b2.step()
+
+        graphics.draw_line(win, b1.x, b1.y, b2.x, b2.y, "#475569")
+        b1.draw(win)
+        b2.draw(win)
+
+        // Interactive cursor tracker inside the window
+        set mx = graphics.mouse_x(win)
+        set my = graphics.mouse_y(win)
+        if graphics.mouse_down(win) {
+            graphics.draw_circle(win, mx, my, 18, "#22C55E")
+        } else {
+            graphics.draw_circle(win, mx, my, 8, "#E2E8F0")
+        }
+
+        draw_hud(win, "AERO LIVE CANVAS", frame)
+        graphics.present(win)
+
+        frame += 1
+        time.sleep_ms(16)
+    }
+
+    graphics.close(win)
+    print($"Live screen test finished cleanly after {frame} frames.")
+}

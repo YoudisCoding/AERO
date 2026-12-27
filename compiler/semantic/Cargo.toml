@@ -1,0 +1,12 @@
+[package]
+name = "aero_semantic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aero_diagnostics = { path = "../diagnostics" }
+aero_lexer = { path = "../lexer" }
+aero_ast = { path = "../ast" }
+aero_parser = { path = "../parser" }
+aero_types = { path = "../types" }

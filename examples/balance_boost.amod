@@ -1,0 +1,14 @@
+# AERO Safe Declarative Mod Patch (.amod)
+# Sıfır yerel kod enjeksiyonu — tamamen izin + sınır (clamp) + rollback denetimli!
+
+id = "balanced_boost"
+name = "Dengeli Güçlendirme Modu"
+version = "1.0.0"
+author = "AERO Modder"
+permissions = "state:read,state:write,patch:apply"
+strict = true
+
+[state]
+player.hp = 250
+player.speed = 18.5
+game.banner = "AERO RPG — Modlu Sürüm v1.0"

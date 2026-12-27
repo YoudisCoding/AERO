@@ -1,0 +1,9 @@
+[package]
+name = "aero_optimizer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aero_ir = { path = "../ir" }
+aero_types = { path = "../types" }

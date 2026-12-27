@@ -1,0 +1,936 @@
+use ai
+use graphics
+use keyboard
+use mouse
+use random
+use string
+use time
+
+// ============================================================================
+// AERO 500.000-NEURON AI STUDIO — ALL-IN-ONE COLORFUL MENU APP
+// Modes:
+//   [1] DINO AI       (500,000 real neurons: 4->249990->8->249997->1, 15s obstacle)
+//   [2] FLAPPY AI     (500,000 real neurons: 4->249990->8->249997->1, pipes)
+//   [3] COLOR TRAINER (Interactive click-to-train neural decision map)
+//   [4] AI CHAT/WRITE (Live typing inside window + teach with "ogret: q = a")
+// ============================================================================
+
+const WIN_W: int32 = 1040
+const WIN_H: int32 = 660
+const DT: float64 = 0.0166667
+
+// 4 + 249990 + 8 + 249997 + 1 = EXACTLY 500,000 REAL NEURONS (~25 MB per brain!)
+const H1_500K: int32 = 249990
+const H2_500K: int32 = 8
+const H3_500K: int32 = 249997
+const EVO_POP: int64 = 6
+
+// Color Trainer Map Bounds
+const CMAP_X: int32 = 620
+const CMAP_Y: int32 = 110
+const CMAP_SZ: int32 = 304
+const CCELL: int32 = 8
+
+// ============================================================================
+// UI DRAWING HELPERS
+// ============================================================================
+
+function draw_menu_card(
+    win: int64,
+    x: int32,
+    y: int32,
+    w: int32,
+    h: int32,
+    fill_hex: string,
+    border_hex: string,
+    title: string,
+    sub1: string,
+    sub2: string,
+    hovered: bool
+) {
+    graphics.fill_rect(win, x, y, w, h, fill_hex)
+    if hovered {
+        graphics.draw_rect(win, x - 2, y - 2, w + 4, h + 4, "#FFFFFF")
+        graphics.draw_rect(win, x, y, w, h, border_hex)
+    } else {
+        graphics.draw_rect(win, x, y, w, h, border_hex)
+    }
+    graphics.fill_rect(win, x, y, w, 10, border_hex)
+    graphics.draw_text(win, x + 22, y + 32, title, "#FFFFFF")
+    graphics.draw_text(win, x + 22, y + 74, sub1, "#E2E8F0")
+    graphics.draw_text(win, x + 22, y + 104, sub2, border_hex)
+}
+
+function draw_back_button(win: int64, mx: int32, my: int32) -> bool {
+    set bx: int32 = WIN_W - 185
+    set by: int32 = 10
+    set bw: int32 = 168
+    set bh: int32 = 34
+    set hov = mx >= bx and mx <= bx + bw and my >= by and my <= by + bh
+    if hov {
+        graphics.fill_rect(win, bx, by, bw, bh, "#EF4444")
+        graphics.draw_rect(win, bx, by, bw, bh, "#FFFFFF")
+    } else {
+        graphics.fill_rect(win, bx, by, bw, bh, "#7F1D1D")
+        graphics.draw_rect(win, bx, by, bw, bh, "#F87171")
+    }
+    graphics.draw_text(win, bx + 16, by + 10, "[ESC] MENU", "#FFFFFF")
+    return hov
+}
+
+function draw_dino_sprite(win: int64, x: int32, bottom_y: int32, col: string, acc: string, leg: int32, in_air: bool) {
+    set top = bottom_y - 46
+    graphics.fill_rect(win, x + 12, top, 22, 16, col)
+    graphics.fill_rect(win, x + 26, top + 4, 4, 4, "#070B14")
+    graphics.fill_rect(win, x + 4, top + 14, 22, 20, col)
+    graphics.fill_rect(win, x, top + 18, 6, 10, acc)
+    graphics.fill_rect(win, x + 26, top + 20, 7, 4, acc)
+    if in_air {
+        graphics.fill_rect(win, x + 7, bottom_y - 12, 6, 10, acc)
+        graphics.fill_rect(win, x + 18, bottom_y - 12, 6, 10, acc)
+    } else if leg == 0 {
+        graphics.fill_rect(win, x + 7, bottom_y - 12, 6, 12, acc)
+        graphics.fill_rect(win, x + 18, bottom_y - 8, 6, 8, acc)
+    } else {
+        graphics.fill_rect(win, x + 7, bottom_y - 8, 6, 8, acc)
+        graphics.fill_rect(win, x + 18, bottom_y - 12, 6, 12, acc)
+    }
+}
+
+function draw_bird_sprite(win: int64, x: int32, y: int32, col: string, wing_col: string, flapping: bool) {
+    // Round retro Flappy Bird
+    graphics.draw_circle(win, x, y, 14, col)
+    graphics.draw_circle(win, x + 6, y - 4, 4, "#FFFFFF")
+    graphics.fill_rect(win, x + 8, y - 5, 2, 2, "#070B14")
+    // Orange beak
+    graphics.fill_rect(win, x + 12, y - 1, 9, 6, "#F97316")
+    // Animated wing
+    if flapping {
+        graphics.fill_rect(win, x - 10, y - 8, 12, 7, wing_col)
+    } else {
+        graphics.fill_rect(win, x - 10, y + 1, 12, 7, wing_col)
+    }
+}
+
+function create_color_mlp() -> int64 {
+    set net = ai.net_new()
+    ai.net_add_layer(net, 2, 8, "tanh")
+    ai.net_add_layer(net, 8, 6, "tanh")
+    ai.net_add_layer(net, 6, 1, "sigmoid")
+    ai.mlp_set_lr(net, 0.035)
+    return net
+}
+
+function create_studio_bot() -> int64 {
+    set bot = ai.bot_new()
+    ai.bot_learn(bot, "selam", "merhaba selam hey gunaydin iyi aksamlar", "Merhaba! Ben AERO 500K AI Studyo asistanin.")
+    ai.bot_learn(bot, "durum", "nasilsin ne haber iyi misin naber", "Superim! 500.000 noronluk motorum hazir bekliyor.")
+    ai.bot_learn(bot, "dino", "dino dinazor kaktus engel 15 saniye", "Dino AI modunda her 15sn engel gelir, T ile 8x hizlandir!")
+    ai.bot_learn(bot, "flappy", "flappy bird kus boru ucma", "Flappy AI 500.000 noronla borulardan gecmeyi kendi ogrenir!")
+    ai.bot_learn(bot, "noron", "noron kac noron 500000 beyin rtx 5060", "Her beyin tam 500.000 gercek noron ve 5.25M sinaps icerir!")
+    ai.bot_learn(bot, "aero", "aero nedir hizli mi llvm", "AERO Rust+LLVM23 ile native x64 makine kodu ureten dildir.")
+    ai.bot_learn(bot, "yardim", "yardim ne yazayim ogret komut", "Bana yeni cevap ogretmek icin: ogret: soru = cevap yaz!")
+    ai.bot_train(bot)
+    return bot
+}
+
+function main() {
+    random.seed(2026)
+
+    // Mode: 0=MENU, 1=DINO 500K, 2=FLAPPY 500K, 3=COLOR TRAINER, 4=AI CHAT/WRITE
+    set mode: int32 = 0
+    set win = graphics.window("AERO 500.000-Noron AI Studyo | [1] Dino  [2] Flappy  [3] Renk Egitim  [4] AI Yazma", WIN_W, WIN_H)
+
+    // Shared input edge state
+    set prev_left = false
+    set prev_right = false
+    set prev_esc = false
+    set prev_t = false
+    set prev_r = false
+    set prev_s = false
+    set prev_space = false
+    set prev_k1 = false
+    set prev_k2 = false
+    set prev_k3 = false
+    set prev_k4 = false
+    set frame = 0
+
+    // --- Mode 1 (DINO 500K) & Mode 2 (FLAPPY 500K) lazy-allocated 500K swarm ---
+    set evo: int64 = -1
+    set evo_neurons: int32 = 0
+    set evo_synapses: int64 = 0
+    set turbo = true
+    set lead_idx: int32 = 0
+    set last_out = 0.0
+    set best_score: int64 = 0
+    set scroll_x = 0.0
+
+    // Agent arrays (reused cleanly by Dino & Flappy!)
+    set ag_y: float64[] = []
+    set ag_vy: float64[] = []
+    set ag_alive: int64[] = []
+    set ag_fit: float64[] = []
+    set ag_score: int64[] = []
+    set ag_pen: int64[] = []
+    for i in 0..EVO_POP {
+        ag_y.push(0.0)
+        ag_vy.push(0.0)
+        ag_alive.push(1)
+        ag_fit.push(0.0)
+        ag_score.push(0)
+        ag_pen.push(0)
+    }
+
+    // Dino obstacle state
+    set d_obs_on = false
+    set d_obs_x = 1040.0
+    set d_obs_w = 26.0
+    set d_obs_h = 46.0
+    set d_obs_scored = false
+    set d_timer = 1.2
+
+    // Flappy pipe state (2 pipes cycling cleanly!)
+    set p1_x = 760.0
+    set p1_gap_y = 450.0
+    set p1_scored = false
+    set p2_x = 1140.0
+    set p2_gap_y = 480.0
+    set p2_scored = false
+
+    // --- Mode 3 (COLOR TRAINER) ---
+    set c_net: int64 = -1
+    set c_ds: int64 = -1
+    set c_px: float64[] = []
+    set c_py: float64[] = []
+    set c_lbl: int64[] = []
+    set c_epoch = 0
+    set c_loss = 1.0
+    set c_saved_msg = 0
+
+    // --- Mode 4 (AI CHAT / WRITING — RTX 5060 Ollama qwen3:8b + Offline Fallback) ---
+    set bot = create_studio_bot()
+    set llm: int64 = -1
+    set llm_ready = false
+    set chat_input = ""
+    set chat_u1 = "SISTEM: Asagiya klavyeyle yazip ENTER'a bas!"
+    set chat_a1 = "AI: Merhaba! Bana soru sor, gercek Turkce sohbet edelim."
+    set chat_u2 = ""
+    set chat_a2 = ""
+    set chat_u3 = ""
+    set chat_a3 = ""
+    set chat_conf = 100
+    set chat_intent = "hazir"
+
+    set saved_menu_bmp = false
+    set saved_flappy_bmp = false
+
+    print("=== AERO 500.000-NORON AI STUDYO ACILDI ===")
+    print("  [1] Dino AI (500.000 Noron) | [2] Flappy Bird AI (500.000 Noron)")
+    print("  [3] Renkli Nokta Egitimi    | [4] AI Yazma & Sohbet")
+
+    while graphics.is_open(win) {
+        set mx = graphics.mouse_x(win)
+        set my = graphics.mouse_y(win)
+        set cur_left = graphics.mouse_down(win)
+        set cur_right = mouse.is_right_down()
+        set clicked = cur_left and not prev_left
+        set rclicked = cur_right and not prev_right
+
+        set cur_esc = keyboard.is_key_down(27)
+        set esc_pressed = cur_esc and not prev_esc
+        prev_esc = cur_esc
+
+        // Drain WM_CHAR buffer every frame so stale keys don't pile up!
+        set typed = graphics.poll_chars(win)
+
+        // ====================================================================
+        // MODE 0: COLORFUL MAIN MENU
+        // ====================================================================
+        if mode == 0 {
+            graphics.clear(win, "#060913")
+
+            // Colorful neon top rainbow strip
+            graphics.fill_rect(win, 0, 0, 260, 8, "#10B981")
+            graphics.fill_rect(win, 260, 0, 260, 8, "#0EA5E9")
+            graphics.fill_rect(win, 520, 0, 260, 8, "#A855F7")
+            graphics.fill_rect(win, 780, 0, 260, 8, "#F59E0B")
+
+            graphics.draw_text(win, 36, 30, "AERO 500.000-NEURON AI STUDIO", "#38BDF8")
+            graphics.draw_text(win, 36, 62, "BIR MOD SEC (TIKLA VEYA 1-2-3-4 TUSUNA BAS)", "#94A3B8")
+            graphics.fill_rect(win, 632, 28, 372, 42, "#0F172A")
+            graphics.draw_rect(win, 632, 28, 372, 42, "#22D3EE")
+            graphics.draw_text(win, 650, 42, "500.000 NORON / 5.25M SINAPS", "#22D3EE")
+
+            // 4 Vibrant Cards in 2x2 Grid
+            set h1 = mx >= 40 and mx <= 500 and my >= 115 and my <= 335
+            set h2 = mx >= 540 and mx <= 1000 and my >= 115 and my <= 335
+            set h3 = mx >= 40 and mx <= 500 and my >= 365 and my <= 585
+            set h4 = mx >= 540 and mx <= 1000 and my >= 365 and my <= 585
+
+            draw_menu_card(win, 40, 115, 460, 220, "#064E3B", "#10B981", "[1] DINO AI (500K)", "HER 15SN ENGEL + KENDI OGRENIR", "500.000 GERCEK NORON + KORTEKS", h1)
+            draw_dino_sprite(win, 425, 315, "#FACC15", "#22C55E", ((frame / 8) % 2) as int32, false)
+
+            draw_menu_card(win, 540, 115, 460, 220, "#0C4A6E", "#38BDF8", "[2] FLAPPY BIRD AI (500K)", "BORULAR ARASINDAN UCMAYI OGRENIR", "500.000 GERCEK NORON + CANLI BEYIN", h2)
+            draw_bird_sprite(win, 945, 285, "#FACC15", "#38BDF8", ((frame / 8) % 2) == 0)
+
+            draw_menu_card(win, 40, 365, 460, 220, "#3B0764", "#C084FC", "[3] RENK + HARITA EGITIMI", "SOL TIK MAVI (0) / SAG TIK SARI (1)", "GERCEK BACKPROP + ADAM OPT", h3)
+            graphics.draw_circle(win, 415, 535, 16, "#2563EB")
+            graphics.draw_circle(win, 455, 535, 16, "#FACC15")
+
+            draw_menu_card(win, 540, 365, 460, 220, "#451A03", "#F59E0B", "[4] AI YAZMA + SOHBET", "PENCERE ICINDE YAZ, ENTER BAS", "OGRET: SORU = CEVAP ILE EGIT!", h4)
+            graphics.draw_rect(win, 855, 518, 125, 36, "#F59E0B")
+            graphics.draw_text(win, 868, 529, "YAZ > |", "#FDE68A")
+
+            graphics.draw_text(win, 40, 616, "NATIVE LLVM 23 X64  |  ZERO INTERPRETER  |  GUVENLI RAM (150MB)", "#64748B")
+
+            // Keyboard 1..4 triggers (VK 49..52)
+            set k1 = keyboard.is_key_down(49)
+            set k2 = keyboard.is_key_down(50)
+            set k3 = keyboard.is_key_down(51)
+            set k4 = keyboard.is_key_down(52)
+
+            set want_mode: int32 = 0
+            if (h1 and clicked) or (k1 and not prev_k1) { want_mode = 1 }
+            if (h2 and clicked) or (k2 and not prev_k2) { want_mode = 2 }
+            if (h3 and clicked) or (k3 and not prev_k3) { want_mode = 3 }
+            if (h4 and clicked) or (k4 and not prev_k4) { want_mode = 4 }
+            prev_k1 = k1
+            prev_k2 = k2
+            prev_k3 = k3
+            prev_k4 = k4
+
+            // Automated preview helper when running test mode
+            if frame == 8 and not saved_menu_bmp {
+                graphics.save_bmp(win, "build/studio_menu_preview.bmp")
+                saved_menu_bmp = true
+            }
+
+            if want_mode == 1 or want_mode == 2 {
+                // Show quick loading banner while allocating 500,000-neuron swarm!
+                graphics.fill_rect(win, 270, 280, 500, 90, "#0F172A")
+                graphics.draw_rect(win, 270, 280, 500, 90, "#22D3EE")
+                graphics.draw_text(win, 305, 315, "500.000 NORON HAZIRLANIYOR...", "#FACC15")
+                graphics.present(win)
+
+                if evo >= 0 { ai.evo_free(evo) }
+                set t_init = time.perf_ns()
+                evo = ai.evo_new(EVO_POP as int32, 4, H1_500K, H2_500K, H3_500K, 1)
+                set init_ms = (time.perf_ns() - t_init) as float64 / 1000000.0
+                evo_neurons = ai.evo_neuron_count(evo)
+                evo_synapses = ai.evo_synapse_count(evo)
+                print($"[500K BRAIN READY] {evo_neurons} gercek noron | {evo_synapses} sinaps | {EVO_POP} ajan | {init_ms} ms!")
+
+                best_score = 0
+                lead_idx = 0
+                last_out = 0.0
+                turbo = true
+                for i in 0..EVO_POP {
+                    if want_mode == 1 {
+                        ag_y[i] = 0.0
+                    } else {
+                        ag_y[i] = 465.0
+                    }
+                    ag_vy[i] = 0.0
+                    ag_alive[i] = 1
+                    ag_fit[i] = 0.0
+                    ag_score[i] = 0
+                    ag_pen[i] = 0
+                }
+                d_obs_on = false
+                d_obs_scored = false
+                d_timer = 1.2
+                p1_x = 760.0
+                p1_gap_y = 450.0
+                p1_scored = false
+                p2_x = 1140.0
+                p2_gap_y = 490.0
+                p2_scored = false
+                mode = want_mode
+            } else if want_mode == 3 {
+                if c_net >= 0 { ai.mlp_free(c_net) }
+                if c_ds >= 0 { ai.dataset_free(c_ds) }
+                c_net = create_color_mlp()
+                c_ds = ai.dataset_new(2, 1)
+                c_px = [0.18, 0.82, 0.82, 0.18]
+                c_py = [0.18, 0.82, 0.18, 0.82]
+                c_lbl = [0, 0, 1, 1]
+                for i in 0..4 {
+                    ai.dataset_add2_1(c_ds, c_px[i], c_py[i], c_lbl[i] as float64)
+                }
+                c_epoch = 0
+                c_loss = 1.0
+                c_saved_msg = 0
+                mode = 3
+            } else if want_mode == 4 {
+                chat_input = ""
+                if llm < 0 and ai.llm_available("127.0.0.1:11434") {
+                    llm = ai.llm_new("qwen3:8b", "Sen AERO 500K Studyo icinde calisan samimi bir Turkce AI asistanisin. En fazla 1 kisa cumleyle (en fazla 70 karakter) dogal Turkce cevap ver.")
+                    llm_ready = true
+                    chat_intent = "qwen3:8b (RTX 5060)"
+                    chat_a1 = "AI: RTX 5060 (qwen3:8b) baglandi! Gercek Turkce konusabiliriz."
+                } else if not llm_ready {
+                    chat_intent = "offline-bot"
+                    chat_a1 = "AI: Offline mod (Ollama aciksa qwen3:8b oto baglanir)."
+                }
+                mode = 4
+            }
+
+        // ====================================================================
+        // MODE 1: DINO AI — 500,000 REAL NEURONS (15s OBSTACLE + TURBO)
+        // ====================================================================
+        } else if mode == 1 {
+            set cur_t = keyboard.is_key_down(84)
+            if cur_t and not prev_t { turbo = not turbo }
+            prev_t = cur_t
+
+            set cur_sp = keyboard.is_key_down(32)
+            if cur_sp and not prev_space and not d_obs_on {
+                d_obs_on = true
+                d_obs_x = 1020.0
+                d_obs_w = 26.0
+                d_obs_h = 46.0
+                d_obs_scored = false
+                d_timer = 15.0
+            }
+            prev_space = cur_sp
+
+            set steps = 1
+            if turbo { steps = 3 }
+
+            for st in 0..steps {
+                scroll_x += 380.0 * DT
+                if scroll_x > 40.0 { scroll_x -= 40.0 }
+
+                if not d_obs_on {
+                    d_timer -= DT
+                    if d_timer <= 0.0 {
+                        d_obs_on = true
+                        d_obs_x = 1030.0
+                        d_obs_w = 24.0 + (random.range(0, 12) as float64)
+                        d_obs_h = 40.0 + (random.range(0, 18) as float64)
+                        d_obs_scored = false
+                        d_timer = 15.0
+                    }
+                } else {
+                    d_obs_x -= 380.0 * DT
+                    if d_obs_x + d_obs_w < 0.0 { d_obs_on = false }
+                }
+
+                set dist_n = 1.0
+                set oh_n = 0.0
+                if d_obs_on {
+                    dist_n = (d_obs_x - 154.0) / 900.0
+                    if dist_n > 1.0 { dist_n = 1.0 }
+                    if dist_n < -0.25 { dist_n = -0.25 }
+                    oh_n = d_obs_h / 65.0
+                }
+                set just_clr = false
+                if d_obs_on and not d_obs_scored and d_obs_x + d_obs_w < 120.0 {
+                    d_obs_scored = true
+                    just_clr = true
+                }
+
+                set alive: int64 = 0
+                set best_f = -9999.0
+                for i in 0..EVO_POP {
+                    if ag_alive[i] == 1 {
+                        set dec = ai.evo_think(evo, i as int32, dist_n, oh_n, 0.76, ag_y[i] / 160.0)
+                        if dec > 0.5 and ag_y[i] <= 0.1 {
+                            ag_vy[i] = 740.0
+                            if not d_obs_on or dist_n > 0.42 {
+                                ag_fit[i] = ag_fit[i] - 12.0
+                                ag_pen[i] = ag_pen[i] + 1
+                                if ag_pen[i] >= 5 {
+                                    ag_alive[i] = 0
+                                    ai.evo_set_fitness(evo, i as int32, ag_fit[i])
+                                }
+                            }
+                        }
+                        if ag_y[i] > 0.0 or ag_vy[i] > 0.0 {
+                            ag_y[i] = ag_y[i] + ag_vy[i] * DT
+                            ag_vy[i] = ag_vy[i] - 1950.0 * DT
+                            if ag_y[i] < 0.0 { ag_y[i] = 0.0; ag_vy[i] = 0.0 }
+                        }
+                        ag_fit[i] = ag_fit[i] + DT * 2.0
+                        if just_clr {
+                            ag_score[i] = ag_score[i] + 1
+                            ag_fit[i] = ag_fit[i] + 150.0
+                            if ag_score[i] > best_score { best_score = ag_score[i] }
+                        }
+                        if d_obs_on {
+                            set hx = (148.0 > d_obs_x + 4.0) and (126.0 < d_obs_x + d_obs_w - 4.0)
+                            set hy = ag_y[i] < d_obs_h - 4.0
+                            if hx and hy {
+                                ag_alive[i] = 0
+                                ai.evo_set_fitness(evo, i as int32, ag_fit[i])
+                            }
+                        }
+                        if ag_alive[i] == 1 {
+                            alive += 1
+                            ai.evo_set_fitness(evo, i as int32, ag_fit[i])
+                            if ag_fit[i] > best_f {
+                                best_f = ag_fit[i]
+                                lead_idx = i as int32
+                                last_out = dec
+                            }
+                        }
+                    }
+                }
+                if alive == 0 {
+                    set g = ai.evo_next_gen(evo, 0.06, 0.70)
+                    print($"[DINO 500K GEN {g}] En iyi gecilen={best_score}")
+                    for i in 0..EVO_POP {
+                        ag_y[i] = 0.0; ag_vy[i] = 0.0; ag_alive[i] = 1
+                        ag_fit[i] = 0.0; ag_score[i] = 0; ag_pen[i] = 0
+                    }
+                    d_obs_on = false; d_obs_scored = false; d_timer = 1.0; lead_idx = 0
+                }
+            }
+
+            graphics.clear(win, "#060A14")
+            graphics.fill_rect(win, 0, 0, WIN_W, 6, "#10B981")
+            graphics.draw_text(win, 18, 16, $"DINO AI [500.000 NORON]  GEN {ai.evo_generation(evo)}", "#10B981")
+            if turbo {
+                graphics.draw_text(win, 580, 16, "TURBO 3X [T:1X]", "#FACC15")
+            } else {
+                graphics.draw_text(win, 580, 16, "NORMAL 1X [T:3X]", "#22C55E")
+            }
+
+            graphics.draw_rect(win, 16, 52, WIN_W - 32, 246, "#1E293B")
+            graphics.draw_text(win, 28, 62, $"BRAIN: {evo_neurons} NEURONS / {evo_synapses} SYNAPSES", "#94A3B8")
+            graphics.draw_text(win, 792, 62, "500K CORTEX MAP", "#22D3EE")
+            ai.evo_draw_brain(evo, lead_idx, win, 22, 84, WIN_W - 44, 204)
+
+            set alive_n: int64 = 0
+            for i in 0..EVO_POP { if ag_alive[i] == 1 { alive_n += 1 } }
+            graphics.draw_text(win, 20, 310, $"ALIVE {alive_n}/{EVO_POP}  GECILEN {best_score}", "#E2E8F0")
+            graphics.draw_text(win, 410, 310, $"15S ENGEL: {d_timer as int32}S", "#FACC15")
+            if last_out > 0.5 {
+                graphics.draw_text(win, 770, 310, "KARAR: ZIPLA!", "#22C55E")
+            } else {
+                graphics.draw_text(win, 770, 310, "KARAR: KOS", "#94A3B8")
+            }
+
+            // Dino Arena
+            graphics.draw_rect(win, 16, 338, WIN_W - 32, 290, "#10B981")
+            graphics.draw_line(win, 24, 575, WIN_W - 24, 575, "#475569")
+            for d in 0..25 {
+                set gx = 28 + (d as int32) * 40 - (scroll_x as int32)
+                if gx > 22 and gx < WIN_W - 32 { graphics.fill_rect(win, gx, 586, 14, 3, "#334155") }
+            }
+            if d_obs_on {
+                set cx = d_obs_x as int32
+                set cw = d_obs_w as int32
+                set ch = d_obs_h as int32
+                graphics.fill_rect(win, cx + cw / 4, 575 - ch, cw / 2, ch, "#22C55E")
+                graphics.fill_rect(win, cx, 575 - ch + ch / 3, cw / 4, ch / 3, "#16A34A")
+                graphics.fill_rect(win, cx + (cw * 3) / 4, 575 - ch + ch / 4, cw / 4, ch / 3, "#16A34A")
+            }
+            set leg_p = ((frame / 5) % 2) as int32
+            for i in 0..EVO_POP {
+                if ag_alive[i] == 1 and (i as int32) != lead_idx {
+                    draw_dino_sprite(win, 116 + ((i % 3) as int32) * 3, 575 - (ag_y[i] as int32), "#0EA5E9", "#0284C7", leg_p, ag_y[i] > 1.0)
+                }
+            }
+            if ag_alive[lead_idx as int64] == 1 {
+                draw_dino_sprite(win, 120, 575 - (ag_y[lead_idx as int64] as int32), "#FACC15", "#22C55E", leg_p, ag_y[lead_idx as int64] > 1.0)
+            }
+            graphics.draw_text(win, 26, 602, "[T] TURBO 3X/1X   [SPACE] ANINDA ENGEL   [ESC] ANA MENU", "#64748B")
+
+            set back_hov = draw_back_button(win, mx, my)
+            if esc_pressed or (back_hov and clicked) {
+                ai.evo_free(evo); evo = -1; mode = 0
+            }
+
+        // ====================================================================
+        // MODE 2: FLAPPY BIRD AI — 500,000 REAL NEURONS!
+        // ====================================================================
+        } else if mode == 2 {
+            set cur_t = keyboard.is_key_down(84)
+            if cur_t and not prev_t { turbo = not turbo }
+            prev_t = cur_t
+
+            set f_top = 342.0
+            set f_bot = 620.0
+            set gap_half = 54.0
+            set pipe_w = 56.0
+            set bird_x = 180.0
+
+            set steps = 1
+            if turbo { steps = 2 }
+
+            for st in 0..steps {
+                p1_x -= 210.0 * DT
+                p2_x -= 210.0 * DT
+                if p1_x + pipe_w < 20.0 {
+                    p1_x = p2_x + 380.0
+                    p1_gap_y = 415.0 + (random.range(0, 125) as float64)
+                    p1_scored = false
+                }
+                if p2_x + pipe_w < 20.0 {
+                    p2_x = p1_x + 380.0
+                    p2_gap_y = 415.0 + (random.range(0, 125) as float64)
+                    p2_scored = false
+                }
+
+                // Pick nearest upcoming pipe ahead of bird
+                set next_px = p1_x
+                set next_gy = p1_gap_y
+                if p1_x + pipe_w < bird_x - 14.0 or (p2_x + pipe_w >= bird_x - 14.0 and p2_x < p1_x) {
+                    next_px = p2_x
+                    next_gy = p2_gap_y
+                }
+
+                set scored_now = false
+                if not p1_scored and p1_x + pipe_w < bird_x { p1_scored = true; scored_now = true }
+                if not p2_scored and p2_x + pipe_w < bird_x { p2_scored = true; scored_now = true }
+
+                set dx_n = (next_px - bird_x) / 600.0
+                if dx_n > 1.0 { dx_n = 1.0 }
+                if dx_n < -0.2 { dx_n = -0.2 }
+
+                set alive: int64 = 0
+                set best_f = -9999.0
+
+                for i in 0..EVO_POP {
+                    if ag_alive[i] == 1 {
+                        // 4 Sensors -> 500,000-Neuron Brain: [pipe_dist, gap_dy, bird_y_norm, bird_vy_norm]
+                        set gap_dy = (ag_y[i] - next_gy) / 140.0
+                        set by_n = (ag_y[i] - f_top) / (f_bot - f_top)
+                        set vy_n = ag_vy[i] / 400.0
+                        set dec = ai.evo_think(evo, i as int32, dx_n, gap_dy, by_n, vy_n)
+
+                        if dec > 0.5 {
+                            ag_vy[i] = -285.0
+                        }
+                        ag_vy[i] = ag_vy[i] + 920.0 * DT
+                        ag_y[i] = ag_y[i] + ag_vy[i] * DT
+
+                        // Reward staying aligned with pipe gap + clearing pipes!
+                        set dist_gap = ag_y[i] - next_gy
+                        if dist_gap < 0.0 { dist_gap = -dist_gap }
+                        ag_fit[i] = ag_fit[i] + DT * (4.0 - dist_gap / 90.0)
+                        if scored_now {
+                            ag_score[i] = ag_score[i] + 1
+                            ag_fit[i] = ag_fit[i] + 200.0
+                            if ag_score[i] > best_score { best_score = ag_score[i] }
+                        }
+
+                        // Ceiling / ground collision
+                        if ag_y[i] - 12.0 < f_top or ag_y[i] + 12.0 > f_bot {
+                            ag_alive[i] = 0
+                        }
+                        // Pipe 1 collision
+                        if bird_x + 12.0 > p1_x and bird_x - 12.0 < p1_x + pipe_w {
+                            if ag_y[i] - 12.0 < p1_gap_y - gap_half or ag_y[i] + 12.0 > p1_gap_y + gap_half {
+                                ag_alive[i] = 0
+                            }
+                        }
+                        // Pipe 2 collision
+                        if bird_x + 12.0 > p2_x and bird_x - 12.0 < p2_x + pipe_w {
+                            if ag_y[i] - 12.0 < p2_gap_y - gap_half or ag_y[i] + 12.0 > p2_gap_y + gap_half {
+                                ag_alive[i] = 0
+                            }
+                        }
+
+                        ai.evo_set_fitness(evo, i as int32, ag_fit[i])
+                        if ag_alive[i] == 1 {
+                            alive += 1
+                            if ag_fit[i] > best_f {
+                                best_f = ag_fit[i]
+                                lead_idx = i as int32
+                                last_out = dec
+                            }
+                        }
+                    }
+                }
+
+                if alive == 0 {
+                    set g = ai.evo_next_gen(evo, 0.07, 0.65)
+                    print($"[FLAPPY 500K GEN {g}] En fazla gecilen boru={best_score}")
+                    for i in 0..EVO_POP {
+                        ag_y[i] = 465.0; ag_vy[i] = 0.0; ag_alive[i] = 1
+                        ag_fit[i] = 0.0; ag_score[i] = 0
+                    }
+                    p1_x = 760.0; p1_gap_y = 445.0; p1_scored = false
+                    p2_x = 1140.0; p2_gap_y = 495.0; p2_scored = false
+                    lead_idx = 0
+                }
+            }
+
+            graphics.clear(win, "#060A14")
+            graphics.fill_rect(win, 0, 0, WIN_W, 6, "#38BDF8")
+            graphics.draw_text(win, 18, 16, $"FLAPPY BIRD AI [500.000 NORON]  GEN {ai.evo_generation(evo)}", "#38BDF8")
+            if turbo {
+                graphics.draw_text(win, 610, 16, "TURBO 2X [T:1X]", "#FACC15")
+            } else {
+                graphics.draw_text(win, 610, 16, "NORMAL 1X [T:2X]", "#22C55E")
+            }
+
+            graphics.draw_rect(win, 16, 52, WIN_W - 32, 246, "#1E293B")
+            graphics.draw_text(win, 28, 62, $"BRAIN: {evo_neurons} NEURONS / {evo_synapses} SYNAPSES", "#94A3B8")
+            graphics.draw_text(win, 792, 62, "500K CORTEX MAP", "#22D3EE")
+            ai.evo_draw_brain(evo, lead_idx, win, 22, 84, WIN_W - 44, 204)
+
+            set alive_f: int64 = 0
+            for i in 0..EVO_POP { if ag_alive[i] == 1 { alive_f += 1 } }
+            graphics.draw_text(win, 20, 310, $"ALIVE {alive_f}/{EVO_POP}  BORU SKOR: {best_score}", "#E2E8F0")
+            if last_out > 0.5 {
+                graphics.draw_text(win, 760, 310, "KARAR: KANAT CIRP!", "#FACC15")
+            } else {
+                graphics.draw_text(win, 760, 310, "KARAR: SUZUL", "#94A3B8")
+            }
+
+            // Sky & Pipes Arena
+            graphics.fill_rect(win, 16, 338, WIN_W - 32, 286, "#0B1E36")
+            graphics.draw_rect(win, 16, 338, WIN_W - 32, 286, "#38BDF8")
+
+            // Pipe 1
+            set px1 = p1_x as int32
+            set top_h1 = (p1_gap_y - gap_half - f_top) as int32
+            set bot_y1 = (p1_gap_y + gap_half) as int32
+            set bot_h1 = (f_bot - (p1_gap_y + gap_half)) as int32
+            if px1 > 16 and px1 < WIN_W - 76 {
+                graphics.fill_rect(win, px1, 340, 56, top_h1, "#16A34A")
+                graphics.draw_rect(win, px1, 340, 56, top_h1, "#86EFAC")
+                graphics.fill_rect(win, px1, bot_y1, 56, bot_h1, "#16A34A")
+                graphics.draw_rect(win, px1, bot_y1, 56, bot_h1, "#86EFAC")
+            }
+
+            // Pipe 2
+            set px2 = p2_x as int32
+            set top_h2 = (p2_gap_y - gap_half - f_top) as int32
+            set bot_y2 = (p2_gap_y + gap_half) as int32
+            set bot_h2 = (f_bot - (p2_gap_y + gap_half)) as int32
+            if px2 > 16 and px2 < WIN_W - 76 {
+                graphics.fill_rect(win, px2, 340, 56, top_h2, "#16A34A")
+                graphics.draw_rect(win, px2, 340, 56, top_h2, "#86EFAC")
+                graphics.fill_rect(win, px2, bot_y2, 56, bot_h2, "#16A34A")
+                graphics.draw_rect(win, px2, bot_y2, 56, bot_h2, "#86EFAC")
+            }
+
+            // Birds
+            for i in 0..EVO_POP {
+                if ag_alive[i] == 1 and (i as int32) != lead_idx {
+                    draw_bird_sprite(win, 180, ag_y[i] as int32, "#38BDF8", "#0284C7", ag_vy[i] < 0.0)
+                }
+            }
+            if ag_alive[lead_idx as int64] == 1 {
+                draw_bird_sprite(win, 180, ag_y[lead_idx as int64] as int32, "#FACC15", "#F59E0B", ag_vy[lead_idx as int64] < 0.0)
+            }
+            graphics.draw_text(win, 24, 634, "[T] TURBO 2X/1X   |   500.000 NORON KENDI UCMAYI OGRENIYOR   |   [ESC] MENU", "#64748B")
+
+            if not saved_flappy_bmp {
+                graphics.save_bmp(win, "build/studio_flappy_500k_preview.bmp")
+                saved_flappy_bmp = true
+            }
+
+            set back_hov = draw_back_button(win, mx, my)
+            if esc_pressed or (back_hov and clicked) {
+                ai.evo_free(evo); evo = -1; mode = 0
+            }
+
+        // ====================================================================
+        // MODE 3: INTERACTIVE COLOR & MAP TRAINER
+        // ====================================================================
+        } else if mode == 3 {
+            set in_map = mx >= CMAP_X and mx <= CMAP_X + CMAP_SZ and my >= CMAP_Y and my <= CMAP_Y + CMAP_SZ
+            if in_map and clicked {
+                set nx = ((mx - CMAP_X) as float64) / (CMAP_SZ as float64)
+                set ny = ((my - CMAP_Y) as float64) / (CMAP_SZ as float64)
+                ai.dataset_add2_1(c_ds, nx, ny, 0.0)
+                c_px.push(nx); c_py.push(ny); c_lbl.push(0)
+            }
+            if in_map and rclicked {
+                set nx = ((mx - CMAP_X) as float64) / (CMAP_SZ as float64)
+                set ny = ((my - CMAP_Y) as float64) / (CMAP_SZ as float64)
+                ai.dataset_add2_1(c_ds, nx, ny, 1.0)
+                c_px.push(nx); c_py.push(ny); c_lbl.push(1)
+            }
+
+            set cur_s = keyboard.is_key_down(83)
+            if cur_s and not prev_s {
+                ai.mlp_save(c_net, "renk_ai.aeromodel")
+                c_saved_msg = 90
+            }
+            prev_s = cur_s
+
+            set cur_r = keyboard.is_key_down(82)
+            if cur_r and not prev_r {
+                ai.mlp_free(c_net); ai.dataset_free(c_ds)
+                c_net = create_color_mlp()
+                c_ds = ai.dataset_new(2, 1)
+                c_px = [0.2, 0.8]; c_py = [0.2, 0.8]; c_lbl = [0, 1]
+                ai.dataset_add2_1(c_ds, 0.2, 0.2, 0.0)
+                ai.dataset_add2_1(c_ds, 0.8, 0.8, 1.0)
+                c_epoch = 0
+            }
+            prev_r = cur_r
+
+            if ai.dataset_len(c_ds) >= 2 {
+                c_loss = ai.mlp_train(c_net, c_ds, 6)
+                c_epoch += 6
+            }
+
+            set fx_live = 0.8
+            set fy_live = 0.2
+            if in_map {
+                fx_live = ((mx - CMAP_X) as float64) / (CMAP_SZ as float64)
+                fy_live = ((my - CMAP_Y) as float64) / (CMAP_SZ as float64)
+            }
+            set pred_live = ai.mlp_predict2(c_net, fx_live, fy_live)
+
+            graphics.clear(win, "#080614")
+            graphics.fill_rect(win, 0, 0, WIN_W, 6, "#A855F7")
+            graphics.draw_text(win, 20, 16, $"RENKLI HARITA EGITIMI   EPOCH {c_epoch}", "#C084FC")
+            graphics.draw_rect(win, 18, 62, 570, 560, "#4C1D95")
+            ai.draw_brain(c_net, win, 28, 84, 550, 510)
+
+            graphics.draw_text(win, CMAP_X, 78, "SOL TIK MAVI(0) / SAG SARI(1)", "#E2E8F0")
+            set csteps = CMAP_SZ / CCELL
+            for gy in 0..csteps {
+                set fy = (gy as float64) / ((csteps - 1) as float64)
+                for gx in 0..csteps {
+                    set fx = (gx as float64) / ((csteps - 1) as float64)
+                    set p = ai.mlp_predict2(c_net, fx, fy)
+                    set rr = (18.0 + p * 230.0) as int32
+                    set gg = (28.0 + p * 175.0) as int32
+                    set bb = (72.0 + (1.0 - p) * 120.0) as int32
+                    set px = CMAP_X + (gx as int32) * CCELL
+                    set py = CMAP_Y + (gy as int32) * CCELL
+                    for dy in 0..CCELL {
+                        for dx in 0..CCELL {
+                            graphics.set_pixel_rgb(win, px + (dx as int32), py + (dy as int32), rr, gg, bb)
+                        }
+                    }
+                }
+            }
+            graphics.draw_rect(win, CMAP_X - 2, CMAP_Y - 2, CMAP_SZ + 4, CMAP_SZ + 4, "#C084FC")
+            for i in 0..c_px.len() {
+                set px = CMAP_X + (c_px[i] * (CMAP_SZ as float64)) as int32
+                set py = CMAP_Y + (c_py[i] * (CMAP_SZ as float64)) as int32
+                graphics.draw_circle(win, px, py, 8, "#FFFFFF")
+                if c_lbl[i] == 1 { graphics.draw_circle(win, px, py, 6, "#FACC15") }
+                else { graphics.draw_circle(win, px, py, 6, "#2563EB") }
+            }
+
+            graphics.draw_text(win, CMAP_X, 434, $"TAHMIN: {(pred_live * 100.0) as int32}%", "#22D3EE")
+            graphics.draw_text(win, CMAP_X, 466, $"VERI SAYISI: {c_px.len()}", "#E2E8F0")
+            graphics.draw_text(win, CMAP_X, 498, "[S] KAYDET   [R] SIFIRLA", "#FACC15")
+            if c_saved_msg > 0 {
+                graphics.draw_text(win, CMAP_X, 534, "KAYDEDILDI: renk_ai.aeromodel", "#22C55E")
+                c_saved_msg -= 1
+            }
+
+            set back_hov = draw_back_button(win, mx, my)
+            if esc_pressed or (back_hov and clicked) {
+                ai.mlp_free(c_net); ai.dataset_free(c_ds); c_net = -1; c_ds = -1; mode = 0
+            }
+
+        // ====================================================================
+        // MODE 4: AI WRITING & LIVE CHATBOT (WM_CHAR TYPING + LIVE TEACHING!)
+        // ====================================================================
+        } else if mode == 4 {
+            if typed.len() > 0 {
+                if string.contains(typed, "\b") {
+                    chat_input = string.pop_char(chat_input)
+                } else if string.contains(typed, "\n") {
+                    set msg = string.trim(chat_input)
+                    if msg.len() > 0 {
+                        chat_u3 = chat_u2; chat_a3 = chat_a2
+                        chat_u2 = chat_u1; chat_a2 = chat_a1
+                        chat_u1 = $"SEN: {msg}"
+
+                        if msg == "/temizle" and llm_ready {
+                            ai.llm_clear(llm)
+                            chat_a1 = "AI: Sohbet hafizasi temizlendi! Yeni konuya hazirim."
+                            chat_intent = "qwen3:8b (temiz)"
+                            chat_conf = 100
+                        } else if string.starts_with(string.lower(msg), "ogret:") {
+                            set body = string.split_right(msg, ":")
+                            set q_part = string.split_left(body, "=")
+                            set a_part = string.split_right(body, "=")
+                            if q_part.len() > 0 and a_part.len() > 0 {
+                                ai.bot_learn(bot, "ozel", q_part, a_part)
+                                ai.bot_train(bot)
+                                chat_a1 = $"AI: OGRENDIM! '{q_part}' -> '{a_part}'"
+                                chat_intent = "yeni_bilgi"
+                                chat_conf = 100
+                            } else {
+                                chat_a1 = "AI: Format -> ogret: soru = cevap"
+                            }
+                        } else if llm_ready {
+                            graphics.fill_rect(win, 24, 510, WIN_W - 48, 64, "#0B0F1A")
+                            graphics.draw_rect(win, 24, 510, WIN_W - 48, 64, "#22D3EE")
+                            graphics.draw_text(win, 42, 534, "RTX 5060 (qwen3:8b) DUSUNUYOR...", "#22D3EE")
+                            graphics.present(win)
+                            set ans = ai.llm_chat(llm, msg)
+                            print($"SEN: {msg}")
+                            print($"AERO AI (qwen3:8b): {ans}")
+                            chat_intent = "qwen3:8b (RTX 5060)"
+                            chat_conf = 100
+                            chat_a1 = $"AI: {ans}"
+                        } else {
+                            set ans = ai.bot_reply(bot, msg)
+                            chat_intent = ai.bot_intent(bot)
+                            chat_conf = (ai.bot_confidence(bot) * 100.0) as int32
+                            chat_a1 = $"AI: {ans}"
+                        }
+                    }
+                    chat_input = ""
+                } else {
+                    if chat_input.len() < 56 {
+                        chat_input = chat_input + typed
+                    }
+                }
+            }
+
+            graphics.clear(win, "#120A04")
+            graphics.fill_rect(win, 0, 0, WIN_W, 6, "#F59E0B")
+            graphics.draw_text(win, 20, 16, "AERO AI YAZMA + CANLI OGRETME STUDIO", "#F59E0B")
+
+            // Chat history panel
+            graphics.fill_rect(win, 24, 66, WIN_W - 48, 420, "#1C140D")
+            graphics.draw_rect(win, 24, 66, WIN_W - 48, 420, "#B45309")
+
+            if chat_u3.len() > 0 {
+                graphics.draw_text(win, 42, 92, chat_u3, "#94A3B8")
+                graphics.draw_text(win, 42, 122, chat_a3, "#78716C")
+            }
+            if chat_u2.len() > 0 {
+                graphics.draw_text(win, 42, 190, chat_u2, "#CBD5E1")
+                graphics.draw_text(win, 42, 222, chat_a2, "#FCD34D")
+            }
+            graphics.draw_text(win, 42, 310, chat_u1, "#38BDF8")
+            graphics.draw_text(win, 42, 348, chat_a1, "#22C55E")
+            graphics.draw_text(win, 42, 438, $"KONU: {chat_intent}  |  GUVEN: {chat_conf}%", "#F59E0B")
+
+            // Live Input Typing Box
+            graphics.fill_rect(win, 24, 510, WIN_W - 48, 64, "#0B0F1A")
+            graphics.draw_rect(win, 24, 510, WIN_W - 48, 64, "#F59E0B")
+            set cursor = ""
+            if ((frame / 20) % 2) == 0 { cursor = "|" }
+            graphics.draw_text(win, 42, 534, $"> {chat_input}{cursor}", "#FFFFFF")
+            graphics.draw_text(win, 26, 594, "KLAVYEYLE YAZ + ENTER | OGRETMEK ICIN: ogret: soru = cevap | [ESC] MENU", "#94A3B8")
+
+            set back_hov = draw_back_button(win, mx, my)
+            if esc_pressed or (back_hov and clicked) {
+                mode = 0
+            }
+        }
+
+        prev_left = cur_left
+        prev_right = cur_right
+        graphics.present(win)
+        frame += 1
+        time.sleep_ms(16)
+    }
+
+    if evo >= 0 { ai.evo_free(evo) }
+    if c_net >= 0 { ai.mlp_free(c_net) }
+    if c_ds >= 0 { ai.dataset_free(c_ds) }
+    if llm >= 0 { ai.llm_free(llm) }
+    ai.bot_free(bot)
+    graphics.close(win)
+    print("AERO 500K AI Studio kapandi.")
+}

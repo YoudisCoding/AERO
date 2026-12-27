@@ -1,0 +1,163 @@
+// ============================================================================
+// AERO-OS v0.3 — RAMFS Ultra-Light In-Memory File System (128 KiB Footprint)
+// 32 files x 4096 bytes @ 0x110000..0x12FFFF (fits effortlessly inside 8 MB!)
+// Supports: .txt, .ar (AERO Source), .html, .cfg, .aex (Native x86_64 Exe!), .mp3/.amuz
+// ============================================================================
+
+module memory = connect("memory.ar")
+
+const FS_BASE: uint64      = 0x110000
+const FS_STRIDE: uint64    = 4096
+const FS_MAX_FILES: uint64 = 32
+const FS_MAX_DATA: uint64  = 4000
+
+const FKIND_TXT: uint8   = 0
+const FKIND_AERO: uint8  = 1
+const FKIND_HTML: uint8  = 2
+const FKIND_CFG: uint8   = 3
+const FKIND_AEX: uint8   = 4 // Native Compiled x86_64 Executable (.aex)
+const FKIND_AUDIO: uint8 = 5 // Audio track (.mp3 / .amuz)
+
+fn slot_addr(idx: uint64) -> uint64 {
+    return FS_BASE + idx * FS_STRIDE
+}
+
+fn buf_eq(a: uint64, alen: uint64, b: uint64, blen: uint64) -> bool {
+    if alen != blen { return false }
+    set i: uint64 = 0
+    while i < alen {
+        if peek8(a + i) != peek8(b + i) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn ends_with_3(p: uint64, l: uint64, c1: byte, c2: byte, c3: byte) -> bool {
+    return l >= 4 && peek8(p + l - 4) == 46 && peek8(p + l - 3) == c1 && peek8(p + l - 2) == c2 && peek8(p + l - 1) == c3
+}
+
+fn infer_kind(p: uint64, l: uint64) -> uint8 {
+    if l >= 3 && peek8(p + l - 3) == 46 && peek8(p + l - 2) == 97 && peek8(p + l - 1) == 114 {
+        return FKIND_AERO // .ar
+    }
+    if ends_with_3(p, l, 97, 101, 120) { return FKIND_AEX }   // .aex
+    if ends_with_3(p, l, 109, 112, 51) { return FKIND_AUDIO } // .mp3
+    if ends_with_3(p, l, 99, 102, 103) { return FKIND_CFG }   // .cfg
+    if l >= 5 && peek8(p + l - 5) == 46 && peek8(p + l - 4) == 104 && peek8(p + l - 3) == 116 {
+        return FKIND_HTML // .html
+    }
+    if ends_with_3(p, l, 104, 116, 109) { return FKIND_HTML } // .htm
+    return FKIND_TXT
+}
+
+export fn fs_find_buf(name_ptr: uint64, name_len: uint64) -> int64 {
+    set i: uint64 = 0
+    while i < FS_MAX_FILES {
+        set s: uint64 = slot_addr(i)
+        if peek8(s) != 0 {
+            if buf_eq(s + 8, peek8(s + 2) as uint64, name_ptr, name_len) {
+                return i as int64
+            }
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+export fn fs_find_lit(name: string) -> int64 {
+    return fs_find_buf(name as uint64, memory.kstrlen(name))
+}
+
+export fn fs_write_buf(name_ptr: uint64, name_len: uint64, data_ptr: uint64, data_len: uint64) -> bool {
+    if name_len == 0 || name_len > 30 { return false }
+    set idx: int64 = fs_find_buf(name_ptr, name_len)
+    if idx < 0 {
+        set i: uint64 = 0
+        while i < FS_MAX_FILES {
+            if peek8(slot_addr(i)) == 0 { idx = i as int64; break }
+            i = i + 1
+        }
+    }
+    if idx < 0 { return false }
+    set s: uint64 = slot_addr(idx as uint64)
+    set clen: uint64 = data_len > FS_MAX_DATA ? FS_MAX_DATA : data_len
+    poke8(s, 1)
+    poke8(s + 1, infer_kind(name_ptr, name_len))
+    poke8(s + 2, name_len as uint8)
+    poke32(s + 4, clen as uint32)
+    memory.kmemcpy(s + 8, name_ptr, name_len)
+    poke8(s + 8 + name_len, 0)
+    if clen > 0 { memory.kmemcpy(s + 64, data_ptr, clen) }
+    poke8(s + 64 + clen, 0)
+    return true
+}
+
+export fn fs_write_lit(name: string, data: string) -> bool {
+    return fs_write_buf(name as uint64, memory.kstrlen(name), data as uint64, memory.kstrlen(data))
+}
+
+export fn fs_delete_idx(idx: uint64) -> bool {
+    if idx >= FS_MAX_FILES { return false }
+    set s: uint64 = slot_addr(idx)
+    if peek8(s) == 0 { return false }
+    poke8(s, 0)
+    poke32(s + 4, 0)
+    return true
+}
+
+export fn fs_delete_buf(name_ptr: uint64, name_len: uint64) -> bool {
+    set idx: int64 = fs_find_buf(name_ptr, name_len)
+    if idx < 0 { return false }
+    return fs_delete_idx(idx as uint64)
+}
+
+export fn fs_slot_used(idx: uint64) -> bool { return idx < FS_MAX_FILES && peek8(slot_addr(idx)) != 0 }
+export fn fs_slot_kind(idx: uint64) -> uint8 { return peek8(slot_addr(idx) + 1) }
+export fn fs_slot_name_ptr(idx: uint64) -> uint64 { return slot_addr(idx) + 8 }
+export fn fs_slot_name_len(idx: uint64) -> uint64 { return peek8(slot_addr(idx) + 2) as uint64 }
+export fn fs_slot_data_ptr(idx: uint64) -> uint64 { return slot_addr(idx) + 64 }
+export fn fs_slot_data_len(idx: uint64) -> uint64 { return peek32(slot_addr(idx) + 4) as uint64 }
+
+export fn fs_count() -> uint64 {
+    set c: uint64 = 0
+    set i: uint64 = 0
+    while i < FS_MAX_FILES {
+        if peek8(slot_addr(i)) != 0 { c = c + 1 }
+        i = i + 1
+    }
+    return c
+}
+
+export fn fs_init() {
+    memory.kmemset(FS_BASE, 0, FS_MAX_FILES * FS_STRIDE)
+
+    set _a: bool = fs_write_lit(
+        "hosgeldin.txt",
+        "AERO-OS v0.3 — Frutiger Aero 8 MB Eco Surumu!\n\n- Tamamen saf AERO dili ile yazilmis 64-bit isletim sistemi.\n- 10 gercek Frutiger Aero duvar kagidi (her acilista rastgele!).\n- Intel E1000 ag surucusu + TCP/IP + DNS + HTTP indirme!\n- Firefox Aero cam sekmeli tarayici + MP3/Ses Calar + Dosya Gezgini.\n- Yerlesik AERO Studio IDE: .ar kodunu gercek .aex x86_64 makine koduna derle ve calistir!"
+    )
+
+    set _b: bool = fs_write_lit(
+        "merhaba.ar",
+        "print(\"AERO-OS Native x86_64 Programi!\")\nset a = 15\nset b = 27\nset toplam = a + b\nprint(toplam)\nis toplam = 42\nloop 4 print(i)"
+    )
+
+    set _c: bool = fs_write_lit(
+        "hesap.ar",
+        "print(\"Native Carpim Testi:\")\nset x = 12\nset y = 11\nprint(x * y)\nis x * y = 132"
+    )
+
+    set _d: bool = fs_write_lit(
+        "index.html",
+        "<h1>AERO-OS Yerel Ana Sayfa</h1>\n<p>Bu sayfa RAMFS icindeki index.html dosyasindan acildi.</p>\n<hr>\n<h2>Canli Internet Testi (E1000 NAT)</h2>\n<p>VirtualBox/QEMU E1000 agi aciksa asagidaki gercek HTTP sitelerine gidebilirsin:</p>\n<a href=\"http://info.cern.ch/\">http://info.cern.ch/ (Ilk Web Sitesi)</a>\n<a href=\"http://example.com/\">http://example.com/ (Gercek HTTP)</a>\n<a href=\"about:home\">Firefox Aero Ana Sayfa</a>"
+    )
+
+    set _e: bool = fs_write_lit(
+        "frutiger_dawn.mp3",
+        "AERO-AUDIO TRACK #1: Frutiger Dawn (Synth/PIT Hardware Speaker)\nBPM: 120 | Format: AERO Built-in Synth Track\nAcip calmak icin MP3 Calar uygulamasini kullanin!"
+    )
+
+    set _f: bool = fs_write_lit(
+        "sistem.cfg",
+        "os=AERO-OS v0.3\nram_mode=8MB_ECO\nkeymap=TR_Q\nwallpapers=10_RANDOM\nnetwork=E1000_TCPIP\ncompiler=AEROC_X86_64\n"
+    )
+}

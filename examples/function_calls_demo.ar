@@ -1,0 +1,80 @@
+use debug
+use string
+
+const BONUS_HP: int32 = 25
+
+struct Player {
+    name: string
+    hp: int32
+}
+
+struct TaskBox {
+    compute: function(int32, int32) -> int32
+}
+
+// Function returning a Struct safely!
+function create_player(name: string, hp: int32 = 75) -> Player {
+    return Player {
+        name: name,
+        hp: hp
+    }
+}
+
+// Struct methods with `self`
+function Player.heal(self, amount: int32 = 10) {
+    self.hp += amount
+}
+
+function Player.describe(self) -> string {
+    return $"{self.name} ({self.hp} HP)"
+}
+
+// Higher-order function returning a function pointer
+function add32(a: int32, b: int32) -> int32 {
+    return a + b
+}
+
+function mul32(a: int32, b: int32) -> int32 {
+    return a * b
+}
+
+function pick_op(use_add: bool) -> function(int32, int32) -> int32 {
+    if use_add {
+        return add32
+    }
+    return mul32
+}
+
+function main() {
+    // 1. Default params + safe struct return
+    set p = create_player("Alex")
+    debug.assert(p.hp == 75, "default hp failed")
+
+    // 2. Struct methods (with default arg & explicit const arg)
+    p.heal()
+    debug.assert(p.hp == 85, "default method arg failed")
+    p.heal(BONUS_HP)
+    debug.assert(p.hp == 110, "method heal failed")
+    print($"[Method+StructReturn] {p.describe()}")
+
+    // 3. Chained expression call: function returning function pointer -> called immediately!
+    set r_add = pick_op(true)(19, 23)
+    set r_mul = pick_op(false)(6, 7)
+    debug.assert(r_add == 42, "chained add call failed")
+    debug.assert(r_mul == 42, "chained mul call failed")
+
+    // 4. Function pointer stored inside a struct field -> called via field!
+    set box = TaskBox { compute: mul32 }
+    set r_field = box.compute(6, 7)
+    debug.assert(r_field == 42, "struct fn field call failed")
+    print($"[Chained+FieldCalls] pick_op(true)={r_add}, pick_op(false)={r_mul}, box.compute={r_field}")
+
+    // 5. Fluent string instance methods!
+    set clean = "  hello aero  ".trim().upper().replace("AERO", "NATIVE")
+    debug.assert(clean.starts_with("HELLO"), "starts_with failed")
+    debug.assert(clean.ends_with("NATIVE"), "ends_with failed")
+    debug.assert(clean.contains("NATIVE"), "contains failed")
+    print($"[StringMethods] '{clean}' (len={clean.len()})")
+
+    print("ALL FUNCTION CALLS & LANGUAGE UPGRADES PASSED!")
+}

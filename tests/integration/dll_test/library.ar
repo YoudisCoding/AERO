@@ -1,0 +1,19 @@
+export function add(a: int32, b: int32) -> int32 {
+    return a + b
+}
+
+export function fib(n: int32) -> int32 {
+    if n <= 1 {
+        return n
+    }
+    set a: int32 = 0
+    set b: int32 = 1
+    set i: int32 = 2
+    while i <= n {
+        set next: int32 = a + b
+        a = b
+        b = next
+        i += 1
+    }
+    return b
+}

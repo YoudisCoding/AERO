@@ -1,0 +1,344 @@
+use ai
+use graphics
+use keyboard
+use random
+use time
+
+// ============================================================================
+// AERO 5,000-NEURON SELF-LEARNING DINO SIMULATION
+// Architecture per Dino: 4 -> 2496 -> 16 -> 2483 -> 1 = 5,000 REAL NEURONS!
+// Obstacle spawns every 15.0 simulated seconds (press T for 25x Turbo Learn!)
+// ============================================================================
+
+const WIN_W: int32 = 1000
+const WIN_H: int32 = 620
+const GROUND_Y: int32 = 545
+const DINO_X: float64 = 120.0
+const DINO_W: float64 = 34.0
+const DINO_H: float64 = 46.0
+
+const POP_SIZE: int64 = 16
+const OBSTACLE_INTERVAL_SEC: float64 = 15.0
+const DT: float64 = 0.0166667
+const GRAVITY: float64 = 1950.0
+const JUMP_VEL: float64 = 740.0
+const BASE_SPEED: float64 = 380.0
+
+function draw_dino_sprite(win: int64, x: int32, bottom_y: int32, color: string, accent: string, leg_phase: int32, in_air: bool) {
+    set top = bottom_y - 46
+    // Head + snout
+    graphics.fill_rect(win, x + 12, top, 22, 16, color)
+    graphics.fill_rect(win, x + 26, top + 4, 4, 4, "#070B14") // eye
+    // Body + tail
+    graphics.fill_rect(win, x + 4, top + 14, 22, 20, color)
+    graphics.fill_rect(win, x, top + 18, 6, 10, accent)
+    // Little arm
+    graphics.fill_rect(win, x + 26, top + 20, 7, 4, accent)
+    // Animated legs
+    if in_air {
+        graphics.fill_rect(win, x + 7, bottom_y - 12, 6, 10, accent)
+        graphics.fill_rect(win, x + 18, bottom_y - 12, 6, 10, accent)
+    } else if leg_phase == 0 {
+        graphics.fill_rect(win, x + 7, bottom_y - 12, 6, 12, accent)
+        graphics.fill_rect(win, x + 18, bottom_y - 8, 6, 8, accent)
+    } else {
+        graphics.fill_rect(win, x + 7, bottom_y - 8, 6, 8, accent)
+        graphics.fill_rect(win, x + 18, bottom_y - 12, 6, 12, accent)
+    }
+}
+
+function draw_cactus(win: int64, x: int32, w: int32, h: int32) {
+    set top = GROUND_Y - h
+    graphics.fill_rect(win, x + w / 4, top, w / 2, h, "#22C55E")
+    graphics.fill_rect(win, x, top + h / 3, w / 4, h / 3, "#16A34A")
+    graphics.fill_rect(win, x + (w * 3) / 4, top + h / 4, w / 4, h / 3, "#16A34A")
+    graphics.draw_rect(win, x + w / 4, top, w / 2, h, "#86EFAC")
+}
+
+function main() {
+    random.seed(2026)
+
+    // 4 + 2496 + 16 + 2483 + 1 = 5,000 REAL NEURONS per Dino (92,131 synapses each!)
+    set evo = ai.evo_new(POP_SIZE as int32, 4, 2496, 16, 2483, 1)
+    set n_neurons = ai.evo_neuron_count(evo)
+    set n_synapses = ai.evo_synapse_count(evo)
+    print($"=== AERO 5000-NEURON DINO AI BASLADI ===")
+    print($"Her Dino Beyni: {n_neurons} gercek noron | {n_synapses} sinaps | Populasyon: {POP_SIZE} Dino")
+    print("Kontroller: [T] 25x Turbo Egitim / 1x Normal (15sn) | [SPACE] Aninda Engel Gonder")
+
+    // Per-dino state arrays
+    set dino_y: float64[] = []
+    set dino_vy: float64[] = []
+    set dino_alive: int64[] = []
+    set dino_fit: float64[] = []
+    set dino_cleared: int64[] = []
+    set dino_blind_jumps: int64[] = []
+    for i in 0..POP_SIZE {
+        dino_y.push(0.0)
+        dino_vy.push(0.0)
+        dino_alive.push(1)
+        dino_fit.push(0.0)
+        dino_cleared.push(0)
+        dino_blind_jumps.push(0)
+    }
+
+    // Active obstacle state (spawns every 15.0 simulated seconds!)
+    set obs_active = false
+    set obs_x = 1040.0
+    set obs_w = 26.0
+    set obs_h = 46.0
+    set obs_scored = false
+    set spawn_timer = 1.2 // First cactus comes quickly at 1.2s, then every 15.0s!
+    set sim_time = 0.0
+    set best_cleared: int64 = 0
+    set total_jumps: int64 = 0
+
+    // Start in 25x Turbo mode? No: start in 1x OR let user toggle T (let's start in 15x Turbo for fast visible learning, press T for 1x exact 15s!)
+    set turbo_mode = true
+    set prev_t = false
+    set prev_space = false
+    set frame = 0
+    set scroll_x = 0.0
+    set last_out = 0.0
+    set lead_idx: int32 = 0
+    set saved_preview = false
+
+    set win = graphics.window("AERO 5000-Noron Dino AI | [T] 25x Turbo / 1x (15sn) | [SPACE] Engel", WIN_W, WIN_H)
+
+    while graphics.is_open(win) {
+        // Toggle Turbo (T key = 84) between 25x learning speed and 1x real-time 15s interval!
+        set cur_t = keyboard.is_key_down(84)
+        if cur_t and not prev_t {
+            turbo_mode = not turbo_mode
+            if turbo_mode {
+                print("Mod: TURBO 25x Hizli Egitim (15 sim-sn = 0.6 gercek sn)")
+            } else {
+                print("Mod: NORMAL 1x Gercek Zamanli (her 15.0 gercek sn'de 1 engel)")
+            }
+        }
+        prev_t = cur_t
+
+        // Manual bonus obstacle trigger (SPACE = 32)
+        set cur_space = keyboard.is_key_down(32)
+        if cur_space and not prev_space and not obs_active {
+            obs_active = true
+            obs_x = 990.0
+            obs_w = 28.0
+            obs_h = 46.0
+            obs_scored = false
+            spawn_timer = OBSTACLE_INTERVAL_SEC
+        }
+        prev_space = cur_space
+
+        set sim_steps = 1
+        if turbo_mode {
+            sim_steps = 25
+        }
+
+        for st in 0..sim_steps {
+            sim_time += DT
+            scroll_x += BASE_SPEED * DT
+            if scroll_x > 40.0 {
+                scroll_x -= 40.0
+            }
+
+            // Spawn obstacle strictly every 15.0 simulated seconds
+            if not obs_active {
+                spawn_timer -= DT
+                if spawn_timer <= 0.0 {
+                    obs_active = true
+                    obs_x = 1010.0
+                    obs_w = 24.0 + (random.range(0, 12) as float64)
+                    obs_h = 38.0 + (random.range(0, 20) as float64)
+                    obs_scored = false
+                    spawn_timer = OBSTACLE_INTERVAL_SEC
+                }
+            } else {
+                obs_x -= BASE_SPEED * DT
+                if obs_x + obs_w < 0.0 {
+                    obs_active = false
+                }
+            }
+
+            // Compute normalized sensory inputs for the 5,000-neuron brains
+            set dist_norm = 1.0
+            set obs_h_norm = 0.0
+            if obs_active {
+                dist_norm = (obs_x - (DINO_X + DINO_W)) / 900.0
+                if dist_norm > 1.0 { dist_norm = 1.0 }
+                if dist_norm < -0.25 { dist_norm = -0.25 }
+                obs_h_norm = obs_h / 65.0
+            }
+            set speed_norm = BASE_SPEED / 500.0
+
+            // Check if obstacle just passed behind Dinos (award +150 fitness to survivors!)
+            set just_cleared = false
+            if obs_active and not obs_scored and obs_x + obs_w < DINO_X {
+                obs_scored = true
+                just_cleared = true
+            }
+
+            set alive_count: int64 = 0
+            set best_alive_fit = -1.0
+
+            for i in 0..POP_SIZE {
+                if dino_alive[i] == 1 {
+                    // 1. REAL 5,000-NEURON FORWARD PASS (ZERO HARDCODED RULES!)
+                    set y_norm = dino_y[i] / 160.0
+                    set decision = ai.evo_think(evo, i as int32, dist_norm, obs_h_norm, speed_norm, y_norm)
+
+                    if decision > 0.5 and dino_y[i] <= 0.1 {
+                        dino_vy[i] = JUMP_VEL
+                        total_jumps += 1
+                        // Penalize blind jumping in empty desert so AI learns to time the cactus!
+                        if not obs_active or dist_norm > 0.42 {
+                            dino_fit[i] = dino_fit[i] - 12.0
+                            dino_blind_jumps[i] = dino_blind_jumps[i] + 1
+                            if dino_blind_jumps[i] >= 5 {
+                                dino_alive[i] = 0
+                                ai.evo_set_fitness(evo, i as int32, dino_fit[i])
+                            }
+                        }
+                    }
+
+                    // 2. Gravity & landing physics
+                    if dino_y[i] > 0.0 or dino_vy[i] > 0.0 {
+                        dino_y[i] = dino_y[i] + dino_vy[i] * DT
+                        dino_vy[i] = dino_vy[i] - GRAVITY * DT
+                        if dino_y[i] < 0.0 {
+                            dino_y[i] = 0.0
+                            dino_vy[i] = 0.0
+                        }
+                    }
+
+                    // 3. Survival & obstacle-clear fitness
+                    dino_fit[i] = dino_fit[i] + DT * 2.0
+                    if just_cleared {
+                        dino_cleared[i] = dino_cleared[i] + 1
+                        dino_fit[i] = dino_fit[i] + 150.0
+                        if dino_cleared[i] > best_cleared {
+                            best_cleared = dino_cleared[i]
+                        }
+                    }
+
+                    // 4. AABB collision check with cactus
+                    if obs_active {
+                        set hit_x = (DINO_X + DINO_W - 6.0 > obs_x + 4.0) and (DINO_X + 6.0 < obs_x + obs_w - 4.0)
+                        set hit_y = dino_y[i] < obs_h - 4.0
+                        if hit_x and hit_y {
+                            dino_alive[i] = 0
+                            ai.evo_set_fitness(evo, i as int32, dino_fit[i])
+                        }
+                    }
+
+                    if dino_alive[i] == 1 {
+                        alive_count += 1
+                        ai.evo_set_fitness(evo, i as int32, dino_fit[i])
+                        if dino_fit[i] > best_alive_fit {
+                            best_alive_fit = dino_fit[i]
+                            lead_idx = i as int32
+                            last_out = decision
+                        }
+                    }
+                }
+            }
+
+            // 5. All dinos crashed -> EVOLVE NEXT GENERATION automatically!
+            if alive_count == 0 {
+                set new_gen = ai.evo_next_gen(evo, 0.08, 0.70)
+                print($"[GEN {new_gen}] Onceki rekor={ai.evo_best_fitness(evo)} | En fazla gecilen engel={best_cleared}")
+                for i in 0..POP_SIZE {
+                    dino_y[i] = 0.0
+                    dino_vy[i] = 0.0
+                    dino_alive[i] = 1
+                    dino_fit[i] = 0.0
+                    dino_cleared[i] = 0
+                    dino_blind_jumps[i] = 0
+                }
+                obs_active = false
+                obs_scored = false
+                spawn_timer = 1.0
+                lead_idx = 0
+            }
+        }
+
+        // ====================================================================
+        // RENDER LIVE FRAME: TOP = 5,000-NEURON BRAIN | BOTTOM = DINO ARENA
+        // ====================================================================
+        graphics.clear(win, "#060A14")
+
+        // Header HUD
+        graphics.draw_text(win, 16, 14, $"AERO 5000-NEURON DINO AI  GEN {ai.evo_generation(evo)}", "#38BDF8")
+        if turbo_mode {
+            graphics.draw_text(win, 650, 14, "TURBO 25X (T:1X)", "#FACC15")
+        } else {
+            graphics.draw_text(win, 650, 14, "NORMAL 1X (T:25X)", "#22C55E")
+        }
+
+        // Top Panel: 5,000-Neuron Brain Graph + 100x50 Live Cortex Matrix
+        graphics.draw_rect(win, 14, 46, WIN_W - 28, 250, "#1E293B")
+        graphics.draw_text(win, 26, 56, "CHAMPION BRAIN (4 - 2496 - 16 - 2483 - 1 = 5000 NEURONS)", "#94A3B8")
+        graphics.draw_text(win, 758, 56, "5000 NEURON CORTEX", "#22D3EE")
+        ai.evo_draw_brain(evo, lead_idx, win, 22, 78, WIN_W - 44, 206)
+
+        // Stats bar between brain & arena
+        set alive_now: int64 = 0
+        for i in 0..POP_SIZE {
+            if dino_alive[i] == 1 { alive_now += 1 }
+        }
+        set next_sec = spawn_timer as int32
+        graphics.draw_text(win, 18, 308, $"ALIVE {alive_now}/{POP_SIZE}  CLEARED {best_cleared}", "#E2E8F0")
+        graphics.draw_text(win, 400, 308, $"NEXT 15S ENGEL: {next_sec}S", "#FACC15")
+        if last_out > 0.5 {
+            graphics.draw_text(win, 760, 308, "BRAIN: JUMP!", "#22C55E")
+        } else {
+            graphics.draw_text(win, 760, 308, "BRAIN: RUN", "#94A3B8")
+        }
+
+        // Bottom Panel: Chrome Dino Desert Track
+        graphics.draw_rect(win, 14, 336, WIN_W - 28, 268, "#1E293B")
+        graphics.draw_line(win, 20, GROUND_Y, WIN_W - 20, GROUND_Y, "#475569")
+
+        // Scrolling ground dashes
+        for d in 0..24 {
+            set gx = 24 + (d as int32) * 40 - (scroll_x as int32)
+            if gx > 20 and gx < WIN_W - 32 {
+                graphics.fill_rect(win, gx, GROUND_Y + 10, 14, 3, "#334155")
+            }
+        }
+
+        // Draw incoming cactus obstacle
+        if obs_active {
+            draw_cactus(win, obs_x as int32, obs_w as int32, obs_h as int32)
+        }
+
+        // Draw all alive cohort dinos (blue) and champion leader (bright gold/emerald)
+        set leg_p = ((frame / 5) % 2) as int32
+        for i in 0..POP_SIZE {
+            if dino_alive[i] == 1 and (i as int32) != lead_idx {
+                set dy = GROUND_Y - (dino_y[i] as int32)
+                draw_dino_sprite(win, (DINO_X as int32) - 4 + ((i % 4) as int32) * 2, dy, "#0EA5E9", "#0284C7", leg_p, dino_y[i] > 1.0)
+            }
+        }
+        if dino_alive[lead_idx as int64] == 1 {
+            set dy = GROUND_Y - (dino_y[lead_idx as int64] as int32)
+            draw_dino_sprite(win, DINO_X as int32, dy, "#FACC15", "#22C55E", leg_p, dino_y[lead_idx as int64] > 1.0)
+        }
+
+        graphics.draw_text(win, 24, 574, $"SYNAPSES: {n_synapses}  /  (T) TURBO 25X-1X  /  (SPACE) ENGEL", "#64748B")
+        graphics.present(win)
+
+        if frame == 55 and not saved_preview {
+            graphics.save_bmp(win, "build/dino_ai_5000_preview.bmp")
+            saved_preview = true
+        }
+
+        frame += 1
+        time.sleep_ms(16)
+    }
+
+    set final_gen = ai.evo_generation(evo)
+    graphics.close(win)
+    ai.evo_free(evo)
+    print($"Simulasyon bitti | Gen={final_gen} | En fazla gecilen engel={best_cleared} | Toplam ziplama={total_jumps}")
+}

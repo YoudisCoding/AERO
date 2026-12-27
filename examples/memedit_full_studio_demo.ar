@@ -1,0 +1,113 @@
+// ============================================================================
+// AERO v0.4.0 — Full Typed Memory Scanner, Freeze & "Who Writes" Library Demo
+// Demonstrates ALL 11 scan types (BYTE, WORD, INT, INT64, FLOAT, DOUBLE,
+// STRING, UTF16, AOB, POINTER, ALL VALUES), APPLY ALL, FREEZE/UNFREEZE,
+// "Who Writes" watchpoints, and Windows Clipboard (`ui.clipboard_set/get`).
+// Run directly: aero examples/memedit_full_studio_demo.ar
+// ============================================================================
+
+use memedit, ui, debug, string
+
+function main() {
+    print("=== AERO v0.4.0 — Typed memedit + Freeze + Who Writes Demo ===")
+    set buf = memedit.alloc(1024)
+
+    // 1. Write sample values of EVERY type into the sandboxed buffer
+    memedit.write_u8(buf, 0x00, 77)                              // BYTE
+    memedit.write_u16(buf, 0x08, 42000)                          // WORD (u16)
+    memedit.write_i32(buf, 0x10, 1000)                           // INT (i32) #1
+    memedit.write_i32(buf, 0x20, 1000)                           // INT (i32) #2
+    memedit.write_i64(buf, 0x30, 9876543210)                     // INT64
+    memedit.write_f32(buf, 0x40, 99.5)                           // FLOAT (f32)
+    memedit.write_f64(buf, 0x50, 3.14159265)                     // DOUBLE (f64)
+    memedit.write_str(buf, 0x60, "AeroNative")                   // STRING (UTF-8)
+    memedit.write_utf16(buf, 0x80, "AeroWide16")                 // UTF16
+    memedit.patch_bytes(buf, 0xB0, "48 8B 05 15 AA BB 00 E9")    // AOB
+    memedit.write_i64(buf, 0xD0, 0x10)                           // POINTER -> 0x10
+
+    // 2. Unified `memedit.scan_typed` across ALL 11 types!
+    set s_byte = memedit.scan_typed(buf, "BYTE", "77")
+    set s_word = memedit.scan_typed(buf, "WORD", "42000")
+    set s_int  = memedit.scan_typed(buf, "INT", "1000")
+    set s_i64  = memedit.scan_typed(buf, "INT64", "9876543210")
+    set s_flt  = memedit.scan_typed(buf, "FLOAT", "99.5")
+    set s_dbl  = memedit.scan_typed(buf, "DOUBLE", "3.14159265")
+    set s_str  = memedit.scan_typed(buf, "STRING", "AeroNative")
+    set s_u16  = memedit.scan_typed(buf, "UTF16", "AeroWide16")
+    set s_aob  = memedit.scan_typed(buf, "AOB", "48 8B ?? 15 ?? BB 00 E9")
+    set s_ptr  = memedit.scan_typed(buf, "POINTER", "0x10")
+    set s_all  = memedit.scan_typed(buf, "ALL", "1000")
+
+    print(!"[BYTE]    hits={memedit.scan_count(s_byte)} -> {memedit.scan_format_row(s_byte, 0)}")
+    print(!"[WORD]    hits={memedit.scan_count(s_word)} -> {memedit.scan_format_row(s_word, 0)}")
+    print(!"[INT]     hits={memedit.scan_count(s_int)}  -> {memedit.scan_format_row(s_int, 0)} & {memedit.scan_format_row(s_int, 1)}")
+    print(!"[INT64]   hits={memedit.scan_count(s_i64)}  -> {memedit.scan_format_row(s_i64, 0)}")
+    print(!"[FLOAT]   hits={memedit.scan_count(s_flt)}  -> {memedit.scan_format_row(s_flt, 0)}")
+    print(!"[DOUBLE]  hits={memedit.scan_count(s_dbl)}  -> {memedit.scan_format_row(s_dbl, 0)}")
+    print(!"[STRING]  hits={memedit.scan_count(s_str)}  -> {memedit.scan_format_row(s_str, 0)}")
+    print(!"[UTF16]   hits={memedit.scan_count(s_u16)}  -> {memedit.scan_format_row(s_u16, 0)}")
+    print(!"[AOB]     hits={memedit.scan_count(s_aob)}  -> {memedit.scan_format_row(s_aob, 0)}")
+    print(!"[POINTER] hits={memedit.scan_count(s_ptr)}  -> {memedit.scan_format_row(s_ptr, 0)}")
+    print(!"[ALL]     hits={memedit.scan_count(s_all)} (WORD+INT matches for 1000)")
+
+    debug.assert(memedit.scan_count(s_byte) >= 1, "BYTE scan failed")
+    debug.assert(memedit.scan_count(s_word) == 1 && memedit.scan_get(s_word, 0) == 0x08, "WORD scan failed")
+    debug.assert(memedit.scan_count(s_int) == 2, "INT scan failed")
+    debug.assert(memedit.scan_count(s_i64) == 1 && memedit.scan_get(s_i64, 0) == 0x30, "INT64 scan failed")
+    debug.assert(memedit.scan_count(s_flt) == 1 && memedit.scan_get(s_flt, 0) == 0x40, "FLOAT scan failed")
+    debug.assert(memedit.scan_count(s_dbl) == 1 && memedit.scan_get(s_dbl, 0) == 0x50, "DOUBLE scan failed")
+    debug.assert(memedit.scan_count(s_str) == 1 && memedit.scan_get(s_str, 0) == 0x60, "STRING scan failed")
+    debug.assert(memedit.scan_count(s_u16) == 1 && memedit.scan_get(s_u16, 0) == 0x80, "UTF16 scan failed")
+    debug.assert(memedit.scan_count(s_aob) == 1 && memedit.scan_get(s_aob, 0) == 0xB0, "AOB scan failed")
+    debug.assert(memedit.scan_count(s_ptr) >= 1 && memedit.scan_get(s_ptr, 0) == 0xD0, "POINTER scan failed")
+    debug.assert(memedit.scan_count(s_all) >= 4, "ALL VALUES scan failed")
+
+    // 3. WHO WRITES Watchpoint + APPLY ALL + FREEZE / UNFREEZE
+    set wp = memedit.watch_add(buf, 0x10, 4, "PlayerGold")
+
+    memedit.watch_set_tag("Shop::BuyItem")
+    memedit.write_typed(buf, 0x10, "INT", "850")
+    memedit.write_typed(buf, 0x10, "INT", "700")
+    memedit.watch_clear_tag()
+
+    memedit.watch_set_tag("BatchEditor::ApplyAll")
+    set changed = memedit.apply_all(buf, s_int, "INT", "5000")
+    memedit.watch_clear_tag()
+    debug.assert(changed == 2 && memedit.read_i32(buf, 0x10) == 5000 && memedit.read_i32(buf, 0x20) == 5000, "apply_all failed")
+
+    set fid = memedit.freeze_add(buf, 0x10, "INT", "9999", "InfiniteGold")
+    memedit.write_i32(buf, 0x10, 123)
+    memedit.freeze_tick()
+    debug.assert(memedit.read_i32(buf, 0x10) == 9999, "freeze_tick failed")
+
+    print("")
+    print(memedit.watch_summary(wp))
+    print("")
+    print("Active Freezes:")
+    print(memedit.freeze_list())
+
+    debug.assert(memedit.watch_hit_count(wp) == 5, "Who Writes hit count mismatch")
+
+    // 4. Native Windows Clipboard check
+    set clip_ok = ui.clipboard_set("0x00000010")
+    if clip_ok {
+        print(!"[CLIPBOARD] Copied & read back: {ui.clipboard_get()}")
+    }
+
+    // Cleanup
+    memedit.watch_clear()
+    memedit.freeze_clear()
+    memedit.scan_free(s_byte)
+    memedit.scan_free(s_word)
+    memedit.scan_free(s_int)
+    memedit.scan_free(s_i64)
+    memedit.scan_free(s_flt)
+    memedit.scan_free(s_dbl)
+    memedit.scan_free(s_str)
+    memedit.scan_free(s_u16)
+    memedit.scan_free(s_aob)
+    memedit.scan_free(s_ptr)
+    memedit.scan_free(s_all)
+    memedit.free(buf)
+    print("\nALL AERO v0.4.0 TYPED SCAN + FREEZE + WHO WRITES + CLIPBOARD TESTS PASSED!")
+}

@@ -1,0 +1,6 @@
+source = "main.ar"
+output = "build/HelloAero.exe"
+file_type = "exe"
+mode = "console"
+optimization = "release"
+target = "x86_64-pc-windows-msvc"

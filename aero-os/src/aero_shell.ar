@@ -1,0 +1,653 @@
+// ============================================================================
+// AERO-OS v0.3 — In-Kernel AERO Command, Native Compiler & Network Shell
+// Supports:
+//   - AERO commands: print, set, vars, is, if, loop, run <file.ar>
+//   - Self-Hosted Compiler: compile <src.ar> <out.aex> | exec <prog.aex>
+//   - Real Internet/E1000: net | download <http://url> <dosya>
+//   - Audio & Wallpaper: play | stop | wallpaper
+//   - RAMFS & OS: ls, cat, touch, write, rm, mem, sysinfo, keymap tr/us, reboot, halt
+// ============================================================================
+
+use cpu, serial
+module memory = connect("memory.ar")
+module input = connect("input.ar")
+module ramfs = connect("ramfs.ar")
+module net = connect("net.ar")
+module audio = connect("audio.ar")
+module aeroc = connect("aeroc.ar")
+module gfx = connect("gfx.ar")
+
+const STATE_BOOT_TSC: uint64  = 0x100010
+const STATE_CMD_COUNT: uint64 = 0x100028
+const STATE_EVAL_POS: uint64  = 0x100030
+const STATE_EVAL_END: uint64  = 0x100038
+const STATE_EVAL_ERR: uint64  = 0x100040
+
+const VAR_TABLE_BASE: uint64 = 0x102000
+const VAR_STRIDE: uint64     = 128
+const MAX_VARS: uint64       = 32
+
+const VKIND_EMPTY: uint8 = 0
+const VKIND_INT: uint8   = 1
+const VKIND_STR: uint8   = 2
+const VKIND_BOOL: uint8  = 3
+
+const TERM_BUF_BASE: uint64   = 0x104000
+const TERM_STRIDE: uint64     = 128
+const TERM_MAX_LINES: uint64  = 32
+const TERM_COUNT_ADDR: uint64 = 0x107000
+const TERM_CUR_COL: uint64    = 0x107008
+const SCRATCH_SH_NUM: uint64  = 0x101A00
+const DL_TEMP_BUF: uint64     = 0x148000 // 4 KiB HTTP download staging
+
+const COL_WHITE: uint32  = 0x00ECF8FF
+const COL_CYAN: uint32   = 0x0058E6FF
+const COL_GREEN: uint32  = 0x0066FF88
+const COL_YELLOW: uint32 = 0x00FFE866
+const COL_RED: uint32    = 0x00FF7070
+const COL_GRAY: uint32   = 0x00A6C4D8
+
+fn term_row_addr(idx: uint64) -> uint64 { return TERM_BUF_BASE + idx * TERM_STRIDE }
+export fn term_line_count() -> uint64 { return peek64(TERM_COUNT_ADDR) }
+export fn term_line_color(idx: uint64) -> uint32 { return peek32(term_row_addr(idx)) }
+export fn term_line_len(idx: uint64) -> uint64 { return peek32(term_row_addr(idx) + 4) as uint64 }
+export fn term_line_ptr(idx: uint64) -> uint64 { return term_row_addr(idx) + 8 }
+fn term_set_col(c: uint32) { poke32(TERM_CUR_COL, c) }
+
+export fn term_clear() {
+    memory.kmemset(TERM_BUF_BASE, 0, TERM_MAX_LINES * TERM_STRIDE)
+    poke64(TERM_COUNT_ADDR, 0)
+    poke32(TERM_CUR_COL, COL_WHITE)
+}
+
+fn term_ensure_row() -> uint64 {
+    set cnt: uint64 = peek64(TERM_COUNT_ADDR)
+    if cnt == 0 {
+        poke64(TERM_COUNT_ADDR, 1)
+        set r: uint64 = term_row_addr(0)
+        poke32(r, peek32(TERM_CUR_COL))
+        poke32(r + 4, 0)
+        poke8(r + 8, 0)
+        return 0
+    }
+    return cnt - 1
+}
+
+fn term_new_line() {
+    serial.write_byte(13); serial.write_byte(10)
+    set cnt: uint64 = peek64(TERM_COUNT_ADDR)
+    if cnt < TERM_MAX_LINES {
+        set r: uint64 = term_row_addr(cnt)
+        poke32(r, peek32(TERM_CUR_COL))
+        poke32(r + 4, 0)
+        poke8(r + 8, 0)
+        poke64(TERM_COUNT_ADDR, cnt + 1)
+    } else {
+        set i: uint64 = 0
+        while i + 1 < TERM_MAX_LINES {
+            memory.kmemcpy(term_row_addr(i), term_row_addr(i + 1), TERM_STRIDE)
+            i = i + 1
+        }
+        set last: uint64 = term_row_addr(TERM_MAX_LINES - 1)
+        poke32(last, peek32(TERM_CUR_COL))
+        poke32(last + 4, 0)
+        poke8(last + 8, 0)
+    }
+}
+
+fn term_putc(ch: byte) {
+    if ch == 10 { term_new_line(); return }
+    if ch == 13 { return }
+    serial.write_byte(ch)
+    set idx: uint64 = term_ensure_row()
+    set r: uint64 = term_row_addr(idx)
+    set len: uint64 = peek32(r + 4) as uint64
+    if len == 0 { poke32(r, peek32(TERM_CUR_COL)) }
+    if len < 74 {
+        poke8(r + 8 + len, ch)
+        poke8(r + 9 + len, 0)
+        poke32(r + 4, (len + 1) as uint32)
+    }
+}
+
+export fn term_puts(s: string) {
+    set p: uint64 = s as uint64
+    set i: uint64 = 0
+    while true { set b: byte = peek8(p + i); if b == 0 { break }; term_putc(b); i = i + 1 }
+}
+
+export fn term_println(s: string) { term_puts(s); term_new_line() }
+
+fn term_puts_buf(addr: uint64, len: uint64) {
+    set i: uint64 = 0
+    while i < len { set b: byte = peek8(addr + i); if b == 0 { break }; term_putc(b); i = i + 1 }
+}
+
+fn term_print_uint(val: uint64) {
+    if val == 0 { term_putc(48); return }
+    set n: uint64 = val
+    set cnt: uint64 = 0
+    while n > 0 && cnt < 24 { poke8(SCRATCH_SH_NUM + cnt, ((n % 10) + 48) as uint8); cnt = cnt + 1; n = n / 10 }
+    while cnt > 0 { cnt = cnt - 1; term_putc(peek8(SCRATCH_SH_NUM + cnt)) }
+}
+
+fn term_print_int(val: int64) {
+    if val < 0 { term_putc(45); term_print_uint((0 - val) as uint64); return }
+    term_print_uint(val as uint64)
+}
+
+fn term_print_hex(val: uint64) {
+    term_puts("0x")
+    set shift: int32 = 60
+    set started: bool = false
+    while shift >= 0 {
+        set nib: uint8 = ((val >> (shift as uint64)) & 15) as uint8
+        if nib != 0 || started || shift == 0 {
+            started = true
+            term_putc(nib < 10 ? (nib + 48) : (nib - 10 + 65))
+        }
+        shift = shift - 4
+    }
+}
+
+// ============================================================================
+// KERNEL SYSCALLS CALLED DIRECTLY BY COMPILED NATIVE `.aex` x86_64 BINARIES!
+// ============================================================================
+
+fn aex_cb_print_str(ptr: uint64) {
+    term_set_col(COL_GREEN)
+    set i: uint64 = 0
+    while i < 200 {
+        set b: byte = peek8(ptr + i)
+        if b == 0 { break }
+        term_putc(b)
+        i = i + 1
+    }
+    term_new_line()
+    term_set_col(COL_WHITE)
+}
+
+fn aex_cb_print_int(val: int64) {
+    term_set_col(COL_GREEN)
+    term_print_int(val)
+    term_new_line()
+    term_set_col(COL_WHITE)
+}
+
+fn aex_cb_print_bool(val: int64) {
+    term_set_col(val != 0 ? COL_GREEN : COL_RED)
+    term_println(val != 0 ? "true" : "false")
+    term_set_col(COL_WHITE)
+}
+
+fn aex_cb_beep(freq: uint64) {
+    audio.audio_beep_short(freq as uint32)
+}
+
+// ============================================================================
+// BUFFER & EXPRESSION HELPERS
+// ============================================================================
+
+fn is_space(b: byte) -> bool { return b == 32 || b == 9 || b == 13 || b == 10 }
+fn is_digit(b: byte) -> bool { return b >= 48 && b <= 57 }
+fn is_alpha(b: byte) -> bool { return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 }
+fn is_alnum(b: byte) -> bool { return is_alpha(b) || is_digit(b) }
+fn skip_ws(p: uint64, e: uint64) -> uint64 { set q: uint64 = p; while q < e && is_space(peek8(q)) { q = q + 1 }; return q }
+fn trim_end(p: uint64, e: uint64) -> uint64 { set q: uint64 = e; while q > p && is_space(peek8(q - 1)) { q = q - 1 }; return q }
+
+fn hex_val(b: byte) -> int64 {
+    if b >= 48 && b <= 57 { return (b - 48) as int64 }
+    if b >= 65 && b <= 70 { return (b - 65 + 10) as int64 }
+    if b >= 97 && b <= 102 { return (b - 97 + 10) as int64 }
+    return -1
+}
+
+fn buf_eq_lit(pos: uint64, len: uint64, lit: string) -> bool {
+    set lp: uint64 = lit as uint64
+    set ll: uint64 = memory.kstrlen(lit)
+    if len != ll { return false }
+    set i: uint64 = 0
+    while i < len { if peek8(pos + i) != peek8(lp + i) { return false }; i = i + 1 }
+    return true
+}
+
+fn buf_eq_buf(a: uint64, al: uint64, b: uint64, bl: uint64) -> bool {
+    if al != bl { return false }
+    set i: uint64 = 0
+    while i < al { if peek8(a + i) != peek8(b + i) { return false }; i = i + 1 }
+    return true
+}
+
+fn match_keyword(pos: uint64, end: uint64, lit: string) -> bool {
+    set lp: uint64 = lit as uint64
+    set ll: uint64 = memory.kstrlen(lit)
+    if end - pos < ll { return false }
+    set i: uint64 = 0
+    while i < ll { if peek8(pos + i) != peek8(lp + i) { return false }; i = i + 1 }
+    if pos + ll < end && is_alnum(peek8(pos + ll)) { return false }
+    return true
+}
+
+export fn shell_init() {
+    poke64(STATE_CMD_COUNT, 0)
+    memory.kmemset(VAR_TABLE_BASE, 0, MAX_VARS * VAR_STRIDE)
+    // Register native x86_64 `.aex` kernel syscalls!
+    aeroc.aeroc_register_syscalls(
+        aex_cb_print_str as uint64,
+        aex_cb_print_int as uint64,
+        aex_cb_print_bool as uint64,
+        aex_cb_beep as uint64
+    )
+    // Pre-compile merhaba.ar -> merhaba.aex right at boot so users already have a real .aex binary!
+    set midx: int64 = ramfs.fs_find_lit("merhaba.ar")
+    if midx >= 0 {
+        set outn: string = "merhaba.aex"
+        set _sz: uint64 = aeroc.aeroc_compile_to_ramfs(
+            ramfs.fs_slot_data_ptr(midx as uint64),
+            ramfs.fs_slot_data_len(midx as uint64),
+            outn as uint64,
+            memory.kstrlen(outn)
+        )
+    }
+
+    term_clear()
+    term_set_col(COL_CYAN)
+    term_println("AERO-OS v0.3 Komut Istemi [Turkce Q | 8 MB Eco | Native AEX]")
+    term_set_col(COL_GRAY)
+    term_println("Derle & Calistir: compile merhaba.ar test.aex | exec merhaba.aex")
+    term_println("Ag & Indir:       net | download http://info.cern.ch/ web.html")
+    term_println("AERO & Sistem:    print, set, is, loop, ls, cat, play, help")
+    term_set_col(COL_WHITE)
+}
+
+fn var_slot_addr(idx: uint64) -> uint64 { return VAR_TABLE_BASE + idx * VAR_STRIDE }
+fn var_find(np: uint64, nl: uint64) -> int64 {
+    set i: uint64 = 0
+    while i < MAX_VARS {
+        set slot: uint64 = var_slot_addr(i)
+        if peek8(slot) != VKIND_EMPTY && buf_eq_buf(slot + 2, peek8(slot + 1) as uint64, np, nl) { return i as int64 }
+        i = i + 1
+    }
+    return -1
+}
+
+fn var_alloc_or_find(np: uint64, nl: uint64) -> int64 {
+    set ex: int64 = var_find(np, nl)
+    if ex >= 0 { return ex }
+    set i: uint64 = 0
+    while i < MAX_VARS { if peek8(var_slot_addr(i)) == VKIND_EMPTY { return i as int64 }; i = i + 1 }
+    return -1
+}
+
+fn var_set_int(np: uint64, nl: uint64, val: int64, is_b: bool) -> bool {
+    if nl == 0 || nl > 23 { return false }
+    set idx: int64 = var_alloc_or_find(np, nl)
+    if idx < 0 { return false }
+    set s: uint64 = var_slot_addr(idx as uint64)
+    poke8(s, is_b ? VKIND_BOOL : VKIND_INT); poke8(s + 1, nl as uint8)
+    memory.kmemcpy(s + 2, np, nl); poke8(s + 2 + nl, 0); poke64(s + 32, val as uint64)
+    return true
+}
+
+fn var_set_str(np: uint64, nl: uint64, sp: uint64, sl: uint64) -> bool {
+    if nl == 0 || nl > 23 { return false }
+    set idx: int64 = var_alloc_or_find(np, nl)
+    if idx < 0 { return false }
+    set cap: uint64 = sl > 84 ? 84 : sl
+    set s: uint64 = var_slot_addr(idx as uint64)
+    poke8(s, VKIND_STR); poke8(s + 1, nl as uint8)
+    memory.kmemcpy(s + 2, np, nl); poke8(s + 2 + nl, 0)
+    poke32(s + 28, cap as uint32); memory.kmemcpy(s + 40, sp, cap); poke8(s + 40 + cap, 0)
+    return true
+}
+
+fn ev_pos() -> uint64 { return peek64(STATE_EVAL_POS) }
+fn ev_end() -> uint64 { return peek64(STATE_EVAL_END) }
+fn ev_err() -> uint8  { return peek8(STATE_EVAL_ERR) }
+fn ev_set_pos(p: uint64) { poke64(STATE_EVAL_POS, p) }
+fn ev_set_err(e: uint8)  { poke8(STATE_EVAL_ERR, e) }
+fn ev_skip_ws() { ev_set_pos(skip_ws(ev_pos(), ev_end())) }
+fn ev_peek() -> byte { set p: uint64 = ev_pos(); return p >= ev_end() ? 0 : peek8(p) }
+
+fn eval_factor() -> int64 {
+    ev_skip_ws()
+    if ev_err() != 0 { return 0 }
+    set ch: byte = ev_peek()
+    if ch == 0 { ev_set_err(1); return 0 }
+    if ch == 45 { ev_set_pos(ev_pos() + 1); return 0 - eval_factor() }
+    if ch == 43 { ev_set_pos(ev_pos() + 1); return eval_factor() }
+    if ch == 40 {
+        ev_set_pos(ev_pos() + 1)
+        set inner: int64 = eval_expr()
+        ev_skip_ws()
+        if ev_peek() == 41 { ev_set_pos(ev_pos() + 1) } else { ev_set_err(1) }
+        return inner
+    }
+    if is_digit(ch) {
+        set p: uint64 = ev_pos(); set e: uint64 = ev_end(); set val: int64 = 0
+        while p < e && is_digit(peek8(p)) { val = val * 10 + ((peek8(p) - 48) as int64); p = p + 1 }
+        ev_set_pos(p); return val
+    }
+    if is_alpha(ch) {
+        set s: uint64 = ev_pos(); set p: uint64 = s; set e: uint64 = ev_end()
+        while p < e && is_alnum(peek8(p)) { p = p + 1 }
+        ev_set_pos(p)
+        if buf_eq_lit(s, p - s, "true") { return 1 }
+        if buf_eq_lit(s, p - s, "false") { return 0 }
+        set idx: int64 = var_find(s, p - s)
+        if idx < 0 { ev_set_err(3); return 0 }
+        set slot: uint64 = var_slot_addr(idx as uint64)
+        if peek8(slot) == VKIND_INT || peek8(slot) == VKIND_BOOL { return peek64(slot + 32) as int64 }
+        ev_set_err(4); return 0
+    }
+    ev_set_err(1); return 0
+}
+
+fn eval_term() -> int64 {
+    set left: int64 = eval_factor()
+    while ev_err() == 0 {
+        ev_skip_ws(); set op: byte = ev_peek()
+        if op == 42 { ev_set_pos(ev_pos() + 1); left = left * eval_factor() }
+        else if op == 47 { ev_set_pos(ev_pos() + 1); set r: int64 = eval_factor(); if r == 0 { ev_set_err(2); return 0 }; left = left / r }
+        else if op == 37 { ev_set_pos(ev_pos() + 1); set r2: int64 = eval_factor(); if r2 == 0 { ev_set_err(2); return 0 }; left = left % r2 }
+        else { break }
+    }
+    return left
+}
+
+fn eval_expr() -> int64 {
+    set left: int64 = eval_term()
+    while ev_err() == 0 {
+        ev_skip_ws(); set op: byte = ev_peek()
+        if op == 43 { ev_set_pos(ev_pos() + 1); left = left + eval_term() }
+        else if op == 45 { ev_set_pos(ev_pos() + 1); left = left - eval_term() }
+        else { break }
+    }
+    return left
+}
+
+fn eval_slice(s: uint64, e: uint64) -> int64 {
+    poke64(STATE_EVAL_POS, s); poke64(STATE_EVAL_END, e); poke8(STATE_EVAL_ERR, 0)
+    set r: int64 = eval_expr(); ev_skip_ws()
+    if ev_err() == 0 && ev_pos() < e { ev_set_err(1) }
+    return r
+}
+
+fn cmd_help() {
+    term_set_col(COL_CYAN); term_println("=== AERO-OS v0.3 Komutlar ===")
+    term_set_col(COL_YELLOW)
+    term_println("[DERLE] compile <a.ar> <b.aex> | exec <b.aex> | run <a.ar>")
+    term_set_col(COL_GREEN)
+    term_println("[AG]    net | download http://info.cern.ch/ sayfa.html")
+    term_set_col(COL_WHITE)
+    term_println("[AERO]  print(\"..\") | set x=10 | vars | is 2*2=4 | loop 5 print(i)")
+    term_println("[OS]    ls | cat | write | rm | play | stop | mem | sysinfo | keymap")
+}
+
+fn cmd_net_info() {
+    term_set_col(COL_CYAN); term_println("=== AERO-OS Ag & E1000 Durumu ===")
+    term_set_col(COL_WHITE)
+    if !net.net_has_nic() {
+        term_set_col(COL_RED)
+        term_println("  Ag Karti : Bulunamadi (VirtualBox/QEMU Intel PRO/1000 E1000 acin)")
+        term_set_col(COL_WHITE)
+        return
+    }
+    term_puts("  NIC      : Intel E1000 PCI Dev ")
+    term_print_hex(net.net_pci_dev_id() as uint64); term_new_line()
+    term_puts("  Durum    : ")
+    if net.net_is_online() { term_set_col(COL_GREEN); term_println("BAGLI (IP 10.0.2.15, GW 10.0.2.2)") }
+    else { term_set_col(COL_YELLOW); term_println("Link hazir, ARP bekleniyor...") }
+    term_set_col(COL_WHITE)
+    term_puts("  Paketler : TX="); term_print_uint(net.net_tx_count())
+    term_puts("  RX="); term_print_uint(net.net_rx_count()); term_new_line()
+}
+
+export fn shell_exec_aex_idx(idx: uint64) {
+    term_set_col(COL_CYAN)
+    term_puts(">> [AEX1 Native x86_64] Calistiriliyor: ")
+    term_puts_buf(ramfs.fs_slot_name_ptr(idx), ramfs.fs_slot_name_len(idx))
+    term_new_line()
+    term_set_col(COL_WHITE)
+    set rc: int64 = aeroc.aeroc_exec_aex_idx(idx)
+    if rc < 0 {
+        term_set_col(COL_RED); term_println("HATA: Gecersiz AEX1 binary dosyasi!"); term_set_col(COL_WHITE)
+    } else {
+        term_set_col(COL_GRAY); term_puts("<< [AEX1] Cikis kodu: "); term_print_int(rc); term_new_line(); term_set_col(COL_WHITE)
+    }
+}
+
+export fn shell_compile_ramfs(src_idx: uint64, out_ptr: uint64, out_len: uint64) -> uint64 {
+    set sz: uint64 = aeroc.aeroc_compile_to_ramfs(
+        ramfs.fs_slot_data_ptr(src_idx),
+        ramfs.fs_slot_data_len(src_idx),
+        out_ptr,
+        out_len
+    )
+    if sz > 0 {
+        term_set_col(COL_GREEN)
+        term_puts("[AEROC] Native x86_64 derleme basarili -> ")
+        term_puts_buf(out_ptr, out_len)
+        term_puts(" ("); term_print_uint(sz); term_println(" bayt AEX1)")
+        term_set_col(COL_WHITE)
+    } else {
+        term_set_col(COL_RED); term_println("[AEROC] Derleme hatasi!"); term_set_col(COL_WHITE)
+    }
+    return sz
+}
+
+export fn shell_run_script_idx(idx: uint64) {
+    set base: uint64 = ramfs.fs_slot_data_ptr(idx)
+    set total: uint64 = ramfs.fs_slot_data_len(idx)
+    term_set_col(COL_CYAN); term_puts(">> Betik: ")
+    term_puts_buf(ramfs.fs_slot_name_ptr(idx), ramfs.fs_slot_name_len(idx)); term_new_line()
+    term_set_col(COL_WHITE)
+    set pos: uint64 = 0
+    while pos < total {
+        set le: uint64 = pos
+        while le < total && peek8(base + le) != 10 { le = le + 1 }
+        exec_inner(base + pos, base + le, 1)
+        pos = le + 1
+    }
+}
+
+fn exec_inner(start: uint64, end: uint64, depth: int32) {
+    if depth > 4 { return }
+    set s: uint64 = skip_ws(start, end)
+    set e: uint64 = trim_end(s, end)
+    if s >= e { return }
+    if e - s >= 2 && peek8(s) == 47 && peek8(s + 1) == 47 { return }
+
+    if buf_eq_lit(s, e - s, "help") || buf_eq_lit(s, e - s, "?") { cmd_help(); return }
+    if buf_eq_lit(s, e - s, "clear") || buf_eq_lit(s, e - s, "cls") { term_clear(); return }
+    if buf_eq_lit(s, e - s, "net") || buf_eq_lit(s, e - s, "wifi") { cmd_net_info(); return }
+    if buf_eq_lit(s, e - s, "play") { audio.audio_play(); term_set_col(COL_GREEN); term_println("Muzik caliniyor..."); term_set_col(COL_WHITE); return }
+    if buf_eq_lit(s, e - s, "stop") { audio.audio_stop(); term_println("Muzik durduruldu."); return }
+    if buf_eq_lit(s, e - s, "wallpaper") {
+        if gfx.gfx_next_wallpaper() { term_set_col(COL_GREEN); term_println("Sonraki Frutiger Aero duvar kagidi yuklendi!"); term_set_col(COL_WHITE) }
+        else { term_println("Not: Yeni duvar kagidi icin VM'yi yeniden baslat (veya IDE CD-ROM kullan).") }
+        return
+    }
+    if buf_eq_lit(s, e - s, "mem") {
+        term_puts("RAM: "); term_print_uint(memory.mem_os_used_kb()); term_puts(" KiB / ")
+        term_print_uint(memory.mem_system_total_kb()); term_println(" KiB (8 MB Eco)")
+        return
+    }
+    if buf_eq_lit(s, e - s, "sysinfo") || buf_eq_lit(s, e - s, "uname") {
+        term_set_col(COL_CYAN); term_println("AERO-OS v0.3 | x86_64 | 100% AERO | 8 MB Eco | Native AEX1")
+        term_set_col(COL_WHITE); cmd_net_info(); return
+    }
+    if buf_eq_lit(s, e - s, "ls") || buf_eq_lit(s, e - s, "dir") {
+        set i: uint64 = 0
+        while i < 32 {
+            if ramfs.fs_slot_used(i) {
+                term_puts("  "); term_set_col(ramfs.fs_slot_kind(i) == 4 ? COL_GREEN : COL_YELLOW)
+                term_puts_buf(ramfs.fs_slot_name_ptr(i), ramfs.fs_slot_name_len(i))
+                term_set_col(COL_GRAY); term_puts(" ("); term_print_uint(ramfs.fs_slot_data_len(i)); term_println(" B)")
+                term_set_col(COL_WHITE)
+            }
+            i = i + 1
+        }
+        return
+    }
+    if buf_eq_lit(s, e - s, "vars") {
+        set i: uint64 = 0
+        while i < MAX_VARS {
+            set slot: uint64 = var_slot_addr(i)
+            if peek8(slot) != VKIND_EMPTY {
+                term_puts("  "); term_puts_buf(slot + 2, peek8(slot + 1) as uint64); term_puts(" = ")
+                if peek8(slot) == VKIND_STR { term_puts_buf(slot + 40, peek32(slot + 28) as uint64) }
+                else { term_print_int(peek64(slot + 32) as int64) }
+                term_new_line()
+            }
+            i = i + 1
+        }
+        return
+    }
+    if buf_eq_lit(s, e - s, "reboot") { cpu.reboot(); return }
+    if buf_eq_lit(s, e - s, "halt") { cpu.cli(); while true { cpu.hlt() } }
+
+    // compile <src.ar> <out.aex>
+    if match_keyword(s, e, "compile") || match_keyword(s, e, "aeroc") {
+        set kw: uint64 = peek8(s) == 99 ? 7 : 5
+        set p1: uint64 = skip_ws(s + kw, e)
+        set p2: uint64 = p1
+        while p2 < e && !is_space(peek8(p2)) { p2 = p2 + 1 }
+        set o1: uint64 = skip_ws(p2, e)
+        if p1 >= p2 || o1 >= e { term_println("Kullanim: compile merhaba.ar program.aex"); return }
+        set idx: int64 = ramfs.fs_find_buf(p1, p2 - p1)
+        if idx < 0 { term_set_col(COL_RED); term_println("Kaynak .ar dosyasi bulunamadi."); term_set_col(COL_WHITE); return }
+        set _sz: uint64 = shell_compile_ramfs(idx as uint64, o1, e - o1)
+        return
+    }
+
+    // exec <prog.aex>
+    if match_keyword(s, e, "exec") {
+        set p: uint64 = skip_ws(s + 4, e)
+        set idx: int64 = ramfs.fs_find_buf(p, e - p)
+        if idx < 0 { term_set_col(COL_RED); term_println(".aex dosyasi bulunamadi."); term_set_col(COL_WHITE); return }
+        shell_exec_aex_idx(idx as uint64)
+        return
+    }
+
+    // download <http://url> <dosya>
+    if match_keyword(s, e, "download") || match_keyword(s, e, "wget") {
+        set kw: uint64 = peek8(s) == 100 ? 8 : 4
+        set u1: uint64 = skip_ws(s + kw, e)
+        set u2: uint64 = u1
+        while u2 < e && !is_space(peek8(u2)) { u2 = u2 + 1 }
+        set f1: uint64 = skip_ws(u2, e)
+        if u1 >= u2 || f1 >= e { term_println("Kullanim: download http://info.cern.ch/ sayfa.html"); return }
+        term_set_col(COL_CYAN); term_println("HTTP indiriliyor (E1000 TCP/IP)..."); term_set_col(COL_WHITE)
+        set got: int64 = net.net_http_get(u1, u2 - u1, DL_TEMP_BUF, 3900)
+        if got < 0 {
+            term_set_col(COL_RED)
+            if got == -1 { term_println("Ag karti/Gateway yok (VirtualBox Intel PRO/1000 NAT acin).") }
+            else if got == -2 { term_println("DNS cozumlenemedi.") }
+            else { term_println("TCP baglanti zaman asimi.") }
+            term_set_col(COL_WHITE)
+            return
+        }
+        set _w: bool = ramfs.fs_write_buf(f1, e - f1, DL_TEMP_BUF, got as uint64)
+        term_set_col(COL_GREEN); term_puts("Indirildi! "); term_print_int(got); term_println(" bayt RAMFS'e kaydedildi."); term_set_col(COL_WHITE)
+        return
+    }
+
+    if match_keyword(s, e, "keymap") {
+        set p: uint64 = skip_ws(s + 6, e)
+        if buf_eq_lit(p, e - p, "tr") { input.input_set_keymap(0); term_println("Turkce Q aktif."); return }
+        if buf_eq_lit(p, e - p, "us") { input.input_set_keymap(1); term_println("US-QWERTY aktif."); return }
+        return
+    }
+    if match_keyword(s, e, "cat") {
+        set p: uint64 = skip_ws(s + 3, e)
+        set idx: int64 = ramfs.fs_find_buf(p, e - p)
+        if idx < 0 { term_println("Dosya bulunamadi."); return }
+        term_puts_buf(ramfs.fs_slot_data_ptr(idx as uint64), ramfs.fs_slot_data_len(idx as uint64)); term_new_line()
+        return
+    }
+    if match_keyword(s, e, "write") {
+        set p1: uint64 = skip_ws(s + 5, e); set p2: uint64 = p1
+        while p2 < e && !is_space(peek8(p2)) { p2 = p2 + 1 }
+        set d1: uint64 = skip_ws(p2, e)
+        if p1 < p2 && ramfs.fs_write_buf(p1, p2 - p1, d1, e - d1) { term_println("Kaydedildi.") }
+        return
+    }
+    if match_keyword(s, e, "rm") {
+        set p: uint64 = skip_ws(s + 2, e)
+        if ramfs.fs_delete_buf(p, e - p) { term_println("Silindi.") } else { term_println("Bulunamadi.") }
+        return
+    }
+    if match_keyword(s, e, "run") {
+        set p: uint64 = skip_ws(s + 3, e)
+        set idx: int64 = ramfs.fs_find_buf(p, e - p)
+        if idx < 0 { term_println("Dosya bulunamadi."); return }
+        if ramfs.fs_slot_kind(idx as uint64) == 4 { shell_exec_aex_idx(idx as uint64) }
+        else { shell_run_script_idx(idx as uint64) }
+        return
+    }
+    if match_keyword(s, e, "print") {
+        set a: uint64 = skip_ws(s + 5, e); set b: uint64 = trim_end(a, e)
+        if b - a >= 2 && peek8(a) == 40 && peek8(b - 1) == 41 { a = skip_ws(a + 1, b - 1); b = trim_end(a, b - 1) }
+        if b - a >= 2 && peek8(a) == 34 && peek8(b - 1) == 34 { term_set_col(COL_GREEN); term_puts_buf(a + 1, b - a - 2); term_new_line(); term_set_col(COL_WHITE); return }
+        set vi: int64 = var_find(a, b - a)
+        if vi >= 0 && peek8(var_slot_addr(vi as uint64)) == VKIND_STR {
+            set sl: uint64 = var_slot_addr(vi as uint64)
+            term_set_col(COL_GREEN); term_puts_buf(sl + 40, peek32(sl + 28) as uint64); term_new_line(); term_set_col(COL_WHITE); return
+        }
+        set v: int64 = eval_slice(a, b)
+        if ev_err() == 0 { term_set_col(COL_GREEN); term_print_int(v); term_new_line(); term_set_col(COL_WHITE) }
+        return
+    }
+    if match_keyword(s, e, "set") {
+        set eq: uint64 = s + 3
+        while eq < e && peek8(eq) != 61 { eq = eq + 1 }
+        if eq >= e { return }
+        set ns: uint64 = skip_ws(s + 3, eq); set ne: uint64 = trim_end(ns, eq)
+        set vs: uint64 = skip_ws(eq + 1, e); set ve: uint64 = trim_end(vs, e)
+        if ve - vs >= 2 && peek8(vs) == 34 && peek8(ve - 1) == 34 { set _a: bool = var_set_str(ns, ne - ns, vs + 1, ve - vs - 2); return }
+        set v: int64 = eval_slice(vs, ve)
+        if ev_err() == 0 { set _b: bool = var_set_int(ns, ne - ns, v, false) }
+        return
+    }
+    if match_keyword(s, e, "is") {
+        set p: uint64 = skip_ws(s + 2, e)
+        if buf_eq_lit(p, e - p, "kernel alive") { term_set_col(COL_GREEN); term_println("true"); term_set_col(COL_WHITE); return }
+        set op: uint64 = p
+        while op < e && peek8(op) != 61 && peek8(op) != 62 && peek8(op) != 60 { op = op + 1 }
+        if op < e {
+            set c: byte = peek8(op)
+            set rs: uint64 = op + 1; if rs < e && peek8(rs) == 61 { rs = rs + 1 }
+            set l: int64 = eval_slice(p, op); set r: int64 = eval_slice(rs, e)
+            set ok: bool = c == 61 ? (l == r) : (c == 62 ? (l > r) : (l < r))
+            term_set_col(ok ? COL_GREEN : COL_RED); term_println(ok ? "true" : "false"); term_set_col(COL_WHITE)
+        }
+        return
+    }
+    if match_keyword(s, e, "loop") {
+        set p1: uint64 = skip_ws(s + 4, e); set p2: uint64 = p1
+        while p2 < e && !is_space(peek8(p2)) { p2 = p2 + 1 }
+        set cnt: int64 = eval_slice(p1, p2)
+        if cnt > 32 { cnt = 32 }
+        set idx: int64 = 0
+        while idx < cnt {
+            set _v: bool = var_set_int("i" as uint64, 1, idx, false)
+            exec_inner(p2, e, depth + 1)
+            idx = idx + 1
+        }
+        return
+    }
+
+    set v2: int64 = eval_slice(s, e)
+    if ev_err() == 0 { term_set_col(COL_GREEN); term_puts("= "); term_print_int(v2); term_new_line(); term_set_col(COL_WHITE); return }
+    term_set_col(COL_RED); term_puts("Bilinmeyen komut: "); term_puts_buf(s, e - s); term_new_line(); term_set_col(COL_WHITE)
+}
+
+export fn shell_exec(buf_addr: uint64, len: uint64) {
+    set s: uint64 = skip_ws(buf_addr, buf_addr + len)
+    set e: uint64 = trim_end(s, buf_addr + len)
+    if s >= e { return }
+    term_set_col(COL_YELLOW); term_puts("aero> "); term_set_col(COL_WHITE); term_puts_buf(s, e - s); term_new_line()
+    poke64(STATE_CMD_COUNT, peek64(STATE_CMD_COUNT) + 1)
+    exec_inner(s, e, 0)
+}

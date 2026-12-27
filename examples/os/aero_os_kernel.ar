@@ -1,0 +1,140 @@
+// ============================================================================
+// AERO OS v0.4.0 — SIFIRDAN 64-BIT X86_64 ISLETIM SISTEMI CEKIRDEGI (.iso)
+// Zero libc, Zero Windows, Zero Interpreter — 100% Bare-Metal Machine Code!
+// Derleme: aero examples/os/os.arc
+// Calistirma: qemu-system-x86_64 -cdrom examples/os/build/AeroOS.iso -serial stdio
+//             (veya VirtualBox / VMware / gercek BIOS PC'de CD/ISO boot!)
+// ============================================================================
+
+use cpu, vga, serial, ps2
+
+// Gercek 64-bit x86_64 IDT (Interrupt Descriptor Table) Giris Yapisi (tam 16 bayt, hizalama boslugu YOK!)
+packed struct IdtGate {
+    offset_low: uint16
+    selector: uint16
+    ist: uint8
+    type_attr: uint8
+    offset_mid: uint16
+    offset_high: uint32
+    zero: uint32
+}
+
+// Donanim VGA 80x25 Text-Mode (0xB8000) uzerine cerceve cizer (direkt volatile MMIO!)
+fn draw_top_bar(attr: uint8) {
+    set col_hi = (attr as uint16) << 8
+    for x in 0..80 {
+        set addr = 0xB8000 as uint64 + ((x as uint64) * 2)
+        poke16(addr, col_hi | 0x20)
+    }
+}
+
+// PS/2 Set-1 klavye scancode'unu temel ASCII harfe cevirir
+fn scancode_to_ascii(sc: uint8) -> byte {
+    match sc {
+        0x1E => return 'A' as byte
+        0x30 => return 'B' as byte
+        0x2E => return 'C' as byte
+        0x20 => return 'D' as byte
+        0x12 => return 'E' as byte
+        0x21 => return 'F' as byte
+        0x22 => return 'G' as byte
+        0x23 => return 'H' as byte
+        0x17 => return 'I' as byte
+        0x24 => return 'J' as byte
+        0x25 => return 'K' as byte
+        0x26 => return 'L' as byte
+        0x32 => return 'M' as byte
+        0x31 => return 'N' as byte
+        0x18 => return 'O' as byte
+        0x19 => return 'P' as byte
+        0x10 => return 'Q' as byte
+        0x13 => return 'R' as byte
+        0x1F => return 'S' as byte
+        0x14 => return 'T' as byte
+        0x16 => return 'U' as byte
+        0x2F => return 'V' as byte
+        0x11 => return 'W' as byte
+        0x2D => return 'X' as byte
+        0x15 => return 'Y' as byte
+        0x2C => return 'Z' as byte
+        0x39 => return ' ' as byte
+        _ => return 0 as byte
+    }
+}
+
+kernel fn main() {
+    // 1. Kesmeleri kapat ve COM1 seri portu (0x3F8) baslat
+    cpu.cli()
+    serial.init()
+    serial.println("[AERO OS] 64-bit Long Mode kernel basladi!")
+
+    // 2. Ekran renklerini hazirla (lacivert arkaplan, parlak beyaz / cyan yazi)
+    set bg_theme = vga.color(15, 1)
+    set bar_theme = vga.color(14, 4)
+    set cyan_txt = vga.color(11, 1)
+    set green_txt = vga.color(10, 1)
+    set gray_txt = vga.color(7, 1)
+
+    vga.clear(bg_theme)
+    draw_top_bar(bar_theme)
+
+    vga.print_at(2, 0, "AERO OS v0.4.0  |  64-BIT LONG MODE KERNEL  |  BUILT WITH AERO + LLVM 23", bar_theme)
+    vga.print_at(4, 3, "Hos geldin! Bu isletim sistemi %100 AERO koduyla sifirdan derlendi.", cyan_txt)
+    vga.print_at(4, 5, "[OK] 16-bit BIOS -> 32-bit Protected -> 64-bit Long Mode aktif!", green_txt)
+    vga.print_at(4, 6, "[OK] 4-Seviye 1 GiB Identity Paging (CR3 = 0x1000) aktif!", green_txt)
+    vga.print_at(4, 7, "[OK] VGA 0xB8000 MMIO + COM1 0x3F8 Serial + PS/2 Klavye hazir!", green_txt)
+
+    // Derleme zamani packed struct dogrulamasi (tam 16 bayt!)
+    set gate_sz = sizeof(IdtGate)
+    if gate_sz == 16 {
+        vga.print_at(4, 8, "[OK] packed struct IdtGate = 16 byte (sifir padding!)", green_txt)
+    }
+
+    // CPU kontrol yazmaci ve RDTSC okuma testi
+    set cr3 = cpu.read_cr3()
+    set tsc = cpu.rdtsc()
+    if cr3 > 0 and tsc > 0 {
+        vga.print_at(4, 9, "[OK] CPU CR3 + RDTSC donanim sayaci okundu!", green_txt)
+    }
+
+    vga.print_at(4, 12, "Klavyeden harf yaz (ekrana canli yazilir) | [ESC] = Yeniden Baslat", gray_txt)
+    vga.print_at(4, 14, "AERO> ", cyan_txt)
+
+    set cx: int32 = 10
+    set cy: int32 = 14
+    vga.cursor(cx, cy)
+
+    // 3. Canli PS/2 Klavye Dongusu (Zero-OS bare-metal input!)
+    loop {
+        if ps2.has_key() {
+            set sc = ps2.read_scancode()
+            // ESC tusu (0x01) -> donanimsal yeniden baslatma!
+            if sc == 1 {
+                serial.println("[AERO OS] ESC basildi, sistem yeniden baslatiliyor...")
+                cpu.reboot()
+            }
+            // Enter (0x1C) -> yeni satir
+            if sc == 0x1C {
+                cy++
+                if cy > 22 { cy = 14 }
+                cx = 10
+                vga.print_at(4, cy, "AERO> ", cyan_txt)
+                vga.cursor(cx, cy)
+                serial.println("")
+            } else {
+                set ch = scancode_to_ascii(sc)
+                if ch != 0 {
+                    vga.put_at(cx, cy, ch, bg_theme)
+                    serial.write_byte(ch)
+                    cx++
+                    if cx >= 76 {
+                        cx = 10
+                        cy++
+                    }
+                    vga.cursor(cx, cy)
+                }
+            }
+        }
+        asm("pause")
+    }
+}

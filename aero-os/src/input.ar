@@ -1,0 +1,419 @@
+// ============================================================================
+// AERO-OS v0.2 — Unified PS/2 Turkish-Q Keyboard + PS/2 Mouse + Serial Driver
+// Default Layout: TURKCE Q (0x29 = '"', Shift+0 = '=', Shift+8 = '(', Shift+9 = ')',
+//                 0x0C = '*', 0x0D = '-', Turkish letters ç/ğ/ı/İ/ö/ş/ü!)
+// Instant switchable to US-QWERTY via `keymap us` or Taskbar TR/US toggle!
+// ============================================================================
+
+use cpu, ps2
+
+// State addresses in 0x100080..0x1000BF
+const STATE_SHIFT: uint64     = 0x100080
+const STATE_CAPS: uint64      = 0x100081
+const STATE_EXT: uint64       = 0x100082
+const STATE_KEYMAP: uint64    = 0x100083 // 0 = Turkish-Q (default), 1 = US-QWERTY
+const STATE_MOUSE_X: uint64   = 0x100088
+const STATE_MOUSE_Y: uint64   = 0x10008C
+const STATE_MOUSE_BTN: uint64 = 0x100090
+const STATE_MOUSE_PREV: uint64 = 0x100091
+const STATE_MOUSE_CYCLE: uint64 = 0x100092
+const STATE_MOUSE_B0: uint64  = 0x100093
+const STATE_MOUSE_B1: uint64  = 0x100094
+const STATE_MOUSE_MOVED: uint64 = 0x100095
+const STATE_LAST_KEY: uint64  = 0x100096
+const STATE_SCREEN_W: uint64  = 0x100098
+const STATE_SCREEN_H: uint64  = 0x10009C
+
+// Special navigation key codes
+const KEY_UP: byte    = 200
+const KEY_DOWN: byte  = 201
+const KEY_LEFT: byte  = 202
+const KEY_RIGHT: byte = 203
+const KEY_F1: byte    = 210
+const KEY_F2: byte    = 211
+const KEY_F3: byte    = 212
+const KEY_F4: byte    = 213
+
+fn ps2_wait_write() {
+    set t: int32 = 0
+    while (cpu.in8(0x64) & 2) != 0 && t < 50000 {
+        t = t + 1
+    }
+}
+
+fn ps2_wait_read() -> bool {
+    set t: int32 = 0
+    while (cpu.in8(0x64) & 1) == 0 && t < 50000 {
+        t = t + 1
+    }
+    return (cpu.in8(0x64) & 1) != 0
+}
+
+fn ps2_mouse_write(cmd: byte) {
+    ps2_wait_write()
+    cpu.out8(0x64, 0xD4)
+    ps2_wait_write()
+    cpu.out8(0x60, cmd)
+    if ps2_wait_read() {
+        set _ack: byte = cpu.in8(0x60)
+    }
+}
+
+export fn input_init(screen_w: int32, screen_h: int32) {
+    poke8(STATE_SHIFT, 0)
+    poke8(STATE_CAPS, 0)
+    poke8(STATE_EXT, 0)
+    poke8(STATE_KEYMAP, 0) // Default: TURKCE Q!
+    poke32(STATE_MOUSE_X, (screen_w / 2) as uint32)
+    poke32(STATE_MOUSE_Y, (screen_h / 2) as uint32)
+    poke8(STATE_MOUSE_BTN, 0)
+    poke8(STATE_MOUSE_PREV, 0)
+    poke8(STATE_MOUSE_CYCLE, 0)
+    poke8(STATE_MOUSE_MOVED, 0)
+    poke8(STATE_LAST_KEY, 0)
+    poke32(STATE_SCREEN_W, screen_w as uint32)
+    poke32(STATE_SCREEN_H, screen_h as uint32)
+
+    // Drain stale PS/2 bytes
+    set d: int32 = 0
+    while (cpu.in8(0x64) & 1) != 0 && d < 64 {
+        set _x: byte = cpu.in8(0x60)
+        d = d + 1
+    }
+
+    // Enable PS/2 Auxiliary Mouse Device (0xA8)
+    ps2_wait_write()
+    cpu.out8(0x64, 0xA8)
+
+    // Read controller config byte -> enable mouse clock, keep IRQ masked for clean polling
+    ps2_wait_write()
+    cpu.out8(0x64, 0x20)
+    if ps2_wait_read() {
+        set cfg: byte = cpu.in8(0x60)
+        cfg = cfg & 0xDC // clear bit 5 (mouse clock enable), clear bits 0-1 (polling mode)
+        ps2_wait_write()
+        cpu.out8(0x64, 0x60)
+        ps2_wait_write()
+        cpu.out8(0x60, cfg)
+    }
+
+    // Set Defaults (0xF6) & Enable Data Reporting (0xF4)
+    ps2_mouse_write(0xF6)
+    ps2_mouse_write(0xF4)
+
+    // Drain any remaining ACK bytes
+    set d2: int32 = 0
+    while (cpu.in8(0x64) & 1) != 0 && d2 < 32 {
+        set _y: byte = cpu.in8(0x60)
+        d2 = d2 + 1
+    }
+}
+
+export fn input_set_keymap(km: uint8) {
+    poke8(STATE_KEYMAP, km == 0 ? 0 : 1)
+}
+
+export fn input_get_keymap() -> uint8 {
+    return peek8(STATE_KEYMAP)
+}
+
+export fn input_toggle_keymap() {
+    set cur: uint8 = peek8(STATE_KEYMAP)
+    poke8(STATE_KEYMAP, cur == 0 ? 1 : 0)
+}
+
+export fn input_mouse_x() -> int32 { return peek32(STATE_MOUSE_X) as int32 }
+export fn input_mouse_y() -> int32 { return peek32(STATE_MOUSE_Y) as int32 }
+export fn input_mouse_down() -> bool { return (peek8(STATE_MOUSE_BTN) & 1) != 0 }
+export fn input_mouse_rdown() -> bool { return (peek8(STATE_MOUSE_BTN) & 2) != 0 }
+
+export fn input_mouse_clicked() -> bool {
+    set cur: byte = peek8(STATE_MOUSE_BTN) & 1
+    set prev: byte = peek8(STATE_MOUSE_PREV) & 1
+    return cur != 0 && prev == 0
+}
+
+export fn input_mouse_moved() -> bool {
+    return peek8(STATE_MOUSE_MOVED) != 0
+}
+
+export fn input_last_key() -> byte {
+    return peek8(STATE_LAST_KEY)
+}
+
+// ============================================================================
+// TURKCE-Q & US-QWERTY SCANCODE DECODER
+// Turkish internal glyph codes:
+//   128=ç, 129=Ç, 130=ğ, 131=Ğ, 132=ı, 133=İ, 134=ö, 135=Ö, 136=ş, 137=Ş, 138=ü, 139=Ü
+// ============================================================================
+
+fn map_scancode_tr(sc: byte, shift: bool, caps: bool) -> byte {
+    set upper: bool = shift != caps
+
+    // Special & Function keys
+    if sc == 0x1C { return 10 }  // Enter
+    if sc == 0x0E { return 8 }   // Backspace
+    if sc == 0x0F { return 9 }   // Tab
+    if sc == 0x39 { return 32 }  // Space
+    if sc == 0x01 { return 27 }  // ESC
+    if sc == 0x3B { return KEY_F1 }
+    if sc == 0x3C { return KEY_F2 }
+    if sc == 0x3D { return KEY_F3 }
+    if sc == 0x3E { return KEY_F4 }
+
+    // Turkish-Q top-left key below ESC: '"' (unshifted) / '~' (shifted)
+    if sc == 0x29 { return shift ? 126 : 34 } // ~ / "
+
+    // Turkish-Q Number Row: 1! 2' 3^ 4+ 5% 6& 7/ 8( 9) 0= *? -_
+    if sc == 0x02 { return shift ? 33 : 49 }  // ! / 1
+    if sc == 0x03 { return shift ? 39 : 50 }  // ' / 2
+    if sc == 0x04 { return shift ? 94 : 51 }  // ^ / 3
+    if sc == 0x05 { return shift ? 43 : 52 }  // + / 4
+    if sc == 0x06 { return shift ? 37 : 53 }  // % / 5
+    if sc == 0x07 { return shift ? 38 : 54 }  // & / 6
+    if sc == 0x08 { return shift ? 47 : 55 }  // / / 7
+    if sc == 0x09 { return shift ? 40 : 56 }  // ( / 8
+    if sc == 0x0A { return shift ? 41 : 57 }  // ) / 9
+    if sc == 0x0B { return shift ? 61 : 48 }  // = / 0
+    if sc == 0x0C { return shift ? 63 : 42 }  // ? / *
+    if sc == 0x0D { return shift ? 95 : 45 }  // _ / -
+
+    // Top row: Q W E R T Y U I(ı) O P Ğ Ü
+    if sc == 0x10 { return upper ? 81 : 113 }
+    if sc == 0x11 { return upper ? 87 : 119 }
+    if sc == 0x12 { return upper ? 69 : 101 }
+    if sc == 0x13 { return upper ? 82 : 114 }
+    if sc == 0x14 { return upper ? 84 : 116 }
+    if sc == 0x15 { return upper ? 89 : 121 }
+    if sc == 0x16 { return upper ? 85 : 117 }
+    if sc == 0x17 { return upper ? 73 : 132 }  // I / ı (Authentic Turkish-Q; 'i' is on 0x28!)
+    if sc == 0x18 { return upper ? 79 : 111 }
+    if sc == 0x19 { return upper ? 80 : 112 }
+    if sc == 0x1A { return upper ? 131 : 130 } // Ğ / ğ
+    if sc == 0x1B { return upper ? 139 : 138 } // Ü / ü
+
+    // Home row: A S D F G H J K L Ş İ ,;
+    if sc == 0x1E { return upper ? 65 : 97 }
+    if sc == 0x1F { return upper ? 83 : 115 }
+    if sc == 0x20 { return upper ? 68 : 100 }
+    if sc == 0x21 { return upper ? 70 : 102 }
+    if sc == 0x22 { return upper ? 71 : 103 }
+    if sc == 0x23 { return upper ? 72 : 104 }
+    if sc == 0x24 { return upper ? 74 : 106 }
+    if sc == 0x25 { return upper ? 75 : 107 }
+    if sc == 0x26 { return upper ? 76 : 108 }
+    if sc == 0x27 { return upper ? 137 : 136 } // Ş / ş
+    if sc == 0x28 { return upper ? 133 : 105 } // İ / i
+    if sc == 0x2B { return shift ? 59 : 44 }   // ; / ,
+
+    // ISO 102nd key (left of Z on Turkish-Q): < / >
+    if sc == 0x56 { return shift ? 62 : 60 }   // > / <
+
+    // Bottom row: Z X C V B N M Ö Ç .:
+    if sc == 0x2C { return upper ? 90 : 122 }
+    if sc == 0x2D { return upper ? 88 : 120 }
+    if sc == 0x2E { return upper ? 67 : 99 }
+    if sc == 0x2F { return upper ? 86 : 118 }
+    if sc == 0x30 { return upper ? 66 : 98 }
+    if sc == 0x31 { return upper ? 78 : 110 }
+    if sc == 0x32 { return upper ? 77 : 109 }
+    if sc == 0x33 { return upper ? 135 : 134 } // Ö / ö
+    if sc == 0x34 { return upper ? 129 : 128 } // Ç / ç
+    if sc == 0x35 { return shift ? 58 : 46 }   // : / .
+
+    // Numpad
+    if sc == 0x37 { return 42 } // *
+    if sc == 0x4A { return 45 } // -
+    if sc == 0x4E { return 43 } // +
+    return 0
+}
+
+fn map_scancode_us(sc: byte, shift: bool, caps: bool) -> byte {
+    set upper: bool = shift != caps
+    if sc == 0x1C { return 10 }
+    if sc == 0x0E { return 8 }
+    if sc == 0x0F { return 9 }
+    if sc == 0x39 { return 32 }
+    if sc == 0x01 { return 27 }
+    if sc == 0x3B { return KEY_F1 }
+    if sc == 0x3C { return KEY_F2 }
+    if sc == 0x3D { return KEY_F3 }
+    if sc == 0x3E { return KEY_F4 }
+
+    if sc == 0x02 { return shift ? 33 : 49 }
+    if sc == 0x03 { return shift ? 64 : 50 }
+    if sc == 0x04 { return shift ? 35 : 51 }
+    if sc == 0x05 { return shift ? 36 : 52 }
+    if sc == 0x06 { return shift ? 37 : 53 }
+    if sc == 0x07 { return shift ? 94 : 54 }
+    if sc == 0x08 { return shift ? 38 : 55 }
+    if sc == 0x09 { return shift ? 42 : 56 }
+    if sc == 0x0A { return shift ? 40 : 57 }
+    if sc == 0x0B { return shift ? 41 : 48 }
+    if sc == 0x0C { return shift ? 95 : 45 }
+    if sc == 0x0D { return shift ? 43 : 61 }
+
+    if sc == 0x10 { return upper ? 81 : 113 }
+    if sc == 0x11 { return upper ? 87 : 119 }
+    if sc == 0x12 { return upper ? 69 : 101 }
+    if sc == 0x13 { return upper ? 82 : 114 }
+    if sc == 0x14 { return upper ? 84 : 116 }
+    if sc == 0x15 { return upper ? 89 : 121 }
+    if sc == 0x16 { return upper ? 85 : 117 }
+    if sc == 0x17 { return upper ? 73 : 105 }
+    if sc == 0x18 { return upper ? 79 : 111 }
+    if sc == 0x19 { return upper ? 80 : 112 }
+    if sc == 0x1A { return shift ? 123 : 91 }
+    if sc == 0x1B { return shift ? 125 : 93 }
+
+    if sc == 0x1E { return upper ? 65 : 97 }
+    if sc == 0x1F { return upper ? 83 : 115 }
+    if sc == 0x20 { return upper ? 68 : 100 }
+    if sc == 0x21 { return upper ? 70 : 102 }
+    if sc == 0x22 { return upper ? 71 : 103 }
+    if sc == 0x23 { return upper ? 72 : 104 }
+    if sc == 0x24 { return upper ? 74 : 106 }
+    if sc == 0x25 { return upper ? 75 : 107 }
+    if sc == 0x26 { return upper ? 76 : 108 }
+    if sc == 0x27 { return shift ? 58 : 59 }
+    if sc == 0x28 { return shift ? 34 : 39 }
+    if sc == 0x29 { return shift ? 126 : 96 }
+    if sc == 0x2B { return shift ? 124 : 92 }
+
+    if sc == 0x2C { return upper ? 90 : 122 }
+    if sc == 0x2D { return upper ? 88 : 120 }
+    if sc == 0x2E { return upper ? 67 : 99 }
+    if sc == 0x2F { return upper ? 86 : 118 }
+    if sc == 0x30 { return upper ? 66 : 98 }
+    if sc == 0x31 { return upper ? 78 : 110 }
+    if sc == 0x32 { return upper ? 77 : 109 }
+    if sc == 0x33 { return shift ? 60 : 44 }
+    if sc == 0x34 { return shift ? 62 : 46 }
+    if sc == 0x35 { return shift ? 63 : 47 }
+    if sc == 0x56 { return shift ? 62 : 60 }
+    if sc == 0x37 { return 42 }
+    if sc == 0x4A { return 45 }
+    if sc == 0x4E { return 43 }
+    return 0
+}
+
+fn handle_mouse_byte(b: byte) {
+    set cyc: uint8 = peek8(STATE_MOUSE_CYCLE)
+    if cyc == 0 {
+        // Bit 3 must always be 1 in PS/2 standard mouse byte 0
+        if (b & 0x08) == 0 { return }
+        poke8(STATE_MOUSE_B0, b)
+        poke8(STATE_MOUSE_CYCLE, 1)
+    } else if cyc == 1 {
+        poke8(STATE_MOUSE_B1, b)
+        poke8(STATE_MOUSE_CYCLE, 2)
+    } else {
+        poke8(STATE_MOUSE_CYCLE, 0)
+        set flags: byte = peek8(STATE_MOUSE_B0)
+        // Ignore overflow packets
+        if (flags & 0xC0) != 0 { return }
+
+        set raw_x: int32 = peek8(STATE_MOUSE_B1) as int32
+        set raw_y: int32 = b as int32
+        set dx: int32 = (flags & 0x10) != 0 ? (raw_x - 256) : raw_x
+        set dy: int32 = (flags & 0x20) != 0 ? (raw_y - 256) : raw_y
+
+        set mx: int32 = input_mouse_x() + dx
+        set my: int32 = input_mouse_y() - dy // PS/2 Y is inverted
+        set sw: int32 = peek32(STATE_SCREEN_W) as int32
+        set sh: int32 = peek32(STATE_SCREEN_H) as int32
+        if mx < 0 { mx = 0 }
+        if my < 0 { my = 0 }
+        if mx >= sw - 2 { mx = sw - 2 }
+        if my >= sh - 2 { my = sh - 2 }
+
+        poke32(STATE_MOUSE_X, mx as uint32)
+        poke32(STATE_MOUSE_Y, my as uint32)
+        poke8(STATE_MOUSE_BTN, flags & 3)
+        poke8(STATE_MOUSE_MOVED, 1)
+    }
+}
+
+fn handle_kbd_scancode(sc: byte) -> byte {
+    if sc == 0xE0 {
+        poke8(STATE_EXT, 1)
+        return 0
+    }
+    if peek8(STATE_EXT) != 0 {
+        poke8(STATE_EXT, 0)
+        if sc == 0x48 { return KEY_UP }
+        if sc == 0x50 { return KEY_DOWN }
+        if sc == 0x4B { return KEY_LEFT }
+        if sc == 0x4D { return KEY_RIGHT }
+        if sc == 0x1C { return 10 } // Numpad Enter
+        if sc == 0x35 { return 47 } // Numpad /
+        return 0
+    }
+
+    if sc == 0x2A || sc == 0x36 { poke8(STATE_SHIFT, 1); return 0 }
+    if sc == 0xAA || sc == 0xB6 { poke8(STATE_SHIFT, 0); return 0 }
+    if sc == 0x3A {
+        set c: byte = peek8(STATE_CAPS)
+        poke8(STATE_CAPS, c == 0 ? 1 : 0)
+        return 0
+    }
+    if sc >= 0x80 { return 0 }
+
+    set shift: bool = peek8(STATE_SHIFT) != 0
+    set caps: bool = peek8(STATE_CAPS) != 0
+    if peek8(STATE_KEYMAP) == 0 {
+        return map_scancode_tr(sc, shift, caps)
+    }
+    return map_scancode_us(sc, shift, caps)
+}
+
+// Polls PS/2 Mouse, PS/2 Keyboard, and COM1 Serial once per frame.
+// Returns true if any UI-relevant event occurred (mouse move, click, or keypress).
+export fn input_poll() -> bool {
+    poke8(STATE_MOUSE_PREV, peek8(STATE_MOUSE_BTN))
+    poke8(STATE_MOUSE_MOVED, 0)
+    poke8(STATE_LAST_KEY, 0)
+
+    set any_event: bool = false
+    set max_reads: int32 = 16
+    while max_reads > 0 {
+        set status: byte = cpu.in8(0x64)
+        if (status & 1) == 0 {
+            break
+        }
+        set data: byte = cpu.in8(0x60)
+        if (status & 0x20) != 0 {
+            // Bit 5 set -> PS/2 Mouse packet byte
+            handle_mouse_byte(data)
+            any_event = true
+        } else {
+            // Bit 5 clear -> PS/2 Keyboard scancode
+            set k: byte = handle_kbd_scancode(data)
+            if k != 0 {
+                poke8(STATE_LAST_KEY, k)
+                any_event = true
+                break // deliver keypress immediately
+            }
+        }
+        max_reads = max_reads - 1
+    }
+
+    // COM1 Serial RX fallback
+    if peek8(STATE_LAST_KEY) == 0 {
+        set lsr: byte = cpu.in8(0x3FD)
+        if lsr != 255 && (lsr & 1) != 0 {
+            set sb: byte = cpu.in8(0x3F8)
+            if sb == 13 { sb = 10 }
+            if sb == 127 { sb = 8 }
+            if sb != 0 {
+                poke8(STATE_LAST_KEY, sb)
+                any_event = true
+            }
+        }
+    }
+
+    if input_mouse_clicked() {
+        any_event = true
+    }
+    return any_event
+}

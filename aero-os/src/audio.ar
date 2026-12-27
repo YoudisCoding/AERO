@@ -1,0 +1,176 @@
+// ============================================================================
+// AERO-OS v0.3 — Bare-Metal PIT Hardware Speaker + Frutiger Aero Audio Player
+// Drives real x86 PIT Channel 2 (Ports 0x43 / 0x42 / 0x61) non-blockingly!
+// Includes 3 Frutiger Aero inspired melodies + live 12-band equalizer state!
+// ============================================================================
+
+use cpu
+
+// Audio State @ 0x100400..0x10044F
+const AUD_PLAYING: uint64  = 0x100400 // u8 (0=stopped/paused, 1=playing)
+const AUD_TRACK: uint64    = 0x100401 // u8 (0..2)
+const AUD_STEP: uint64     = 0x100402 // u8 (0..15)
+const AUD_VOL: uint64      = 0x100403 // u8 (0..100 visual)
+const AUD_LAST_TSC: uint64 = 0x100408 // u64
+const AUD_CUR_FREQ: uint64 = 0x100410 // u32
+
+export fn audio_speaker_on(freq: uint32) {
+    if freq < 20 || freq > 18000 {
+        audio_speaker_off()
+        return
+    }
+    set div: uint32 = 1193180 / freq
+    cpu.out8(0x43, 0xB6)
+    cpu.out8(0x42, (div & 255) as byte)
+    cpu.out8(0x42, ((div >> 8) & 255) as byte)
+    set tmp: byte = cpu.in8(0x61)
+    if (tmp & 3) != 3 {
+        cpu.out8(0x61, tmp | 3)
+    }
+    poke32(AUD_CUR_FREQ, freq)
+}
+
+export fn audio_speaker_off() {
+    set tmp: byte = cpu.in8(0x61) & 0xFC
+    cpu.out8(0x61, tmp)
+    poke32(AUD_CUR_FREQ, 0)
+}
+
+export fn audio_beep_short(freq: uint32) {
+    audio_speaker_on(freq)
+    set start: uint64 = cpu.rdtsc()
+    while cpu.rdtsc() - start < 90000000 {
+        cpu.pause()
+    }
+    audio_speaker_off()
+}
+
+export fn audio_init() {
+    poke8(AUD_PLAYING, 0)
+    poke8(AUD_TRACK, 0)
+    poke8(AUD_STEP, 0)
+    poke8(AUD_VOL, 85)
+    poke64(AUD_LAST_TSC, cpu.rdtsc())
+    poke32(AUD_CUR_FREQ, 0)
+    audio_speaker_off()
+}
+
+export fn audio_is_playing() -> bool { return peek8(AUD_PLAYING) != 0 }
+export fn audio_track() -> uint8 { return peek8(AUD_TRACK) }
+export fn audio_step() -> uint8 { return peek8(AUD_STEP) }
+export fn audio_freq() -> uint32 { return peek32(AUD_CUR_FREQ) }
+
+export fn audio_track_name(t: uint8) -> string {
+    if t == 0 { return "01. Frutiger Dawn (Aero Synth).mp3" }
+    if t == 1 { return "02. Aqua Glass Breeze.mp3" }
+    return "03. Aero 2009 Horizon.mp3"
+}
+
+fn track_note(t: uint8, step: uint8) -> uint32 {
+    set s: uint8 = step & 15
+    if t == 0 {
+        // Uplifting Frutiger Aero Cmaj9 arpeggio
+        if s == 0  { return 523 } // C5
+        if s == 1  { return 659 } // E5
+        if s == 2  { return 784 } // G5
+        if s == 3  { return 988 } // B5
+        if s == 4  { return 1046 } // C6
+        if s == 5  { return 988 }
+        if s == 6  { return 784 }
+        if s == 7  { return 659 }
+        if s == 8  { return 587 } // D5
+        if s == 9  { return 740 } // F#5
+        if s == 10 { return 880 } // A5
+        if s == 11 { return 1175 } // D6
+        if s == 12 { return 988 } // B5
+        if s == 13 { return 880 }
+        if s == 14 { return 784 }
+        return 659
+    }
+    if t == 1 {
+        // Dreamy Aqua Pentatonic
+        if s == 0  { return 440 }
+        if s == 1  { return 523 }
+        if s == 2  { return 659 }
+        if s == 3  { return 784 }
+        if s == 4  { return 659 }
+        if s == 5  { return 523 }
+        if s == 6  { return 587 }
+        if s == 7  { return 0 }
+        if s == 8  { return 392 }
+        if s == 9  { return 494 }
+        if s == 10 { return 587 }
+        if s == 11 { return 784 }
+        if s == 12 { return 659 }
+        if s == 13 { return 587 }
+        if s == 14 { return 523 }
+        return 0
+    }
+    // Track 2: Energetic Aero Horizon
+    if s == 0  { return 330 }
+    if s == 1  { return 392 }
+    if s == 2  { return 494 }
+    if s == 3  { return 659 }
+    if s == 4  { return 587 }
+    if s == 5  { return 659 }
+    if s == 6  { return 784 }
+    if s == 7  { return 988 }
+    if s == 8  { return 880 }
+    if s == 9  { return 784 }
+    if s == 10 { return 659 }
+    if s == 11 { return 587 }
+    if s == 12 { return 523 }
+    if s == 13 { return 587 }
+    if s == 14 { return 659 }
+    return 494
+}
+
+export fn audio_play() {
+    poke8(AUD_PLAYING, 1)
+    poke64(AUD_LAST_TSC, cpu.rdtsc())
+    audio_speaker_on(track_note(peek8(AUD_TRACK), peek8(AUD_STEP)))
+}
+
+export fn audio_pause() {
+    poke8(AUD_PLAYING, 0)
+    audio_speaker_off()
+}
+
+export fn audio_stop() {
+    poke8(AUD_PLAYING, 0)
+    poke8(AUD_STEP, 0)
+    audio_speaker_off()
+}
+
+export fn audio_select_track(t: uint8) {
+    poke8(AUD_TRACK, t % 3)
+    poke8(AUD_STEP, 0)
+    if audio_is_playing() {
+        audio_play()
+    }
+}
+
+export fn audio_next() {
+    audio_select_track((peek8(AUD_TRACK) + 1) % 3)
+}
+
+export fn audio_prev() {
+    audio_select_track((peek8(AUD_TRACK) + 2) % 3)
+}
+
+// Non-blocking playback step called inside desktop main loop!
+export fn audio_tick() -> bool {
+    if !audio_is_playing() { return false }
+    set now: uint64 = cpu.rdtsc()
+    set prev: uint64 = peek64(AUD_LAST_TSC)
+    // ~240ms per beat on typical ~2-3 GHz virtual CPU
+    if now - prev >= 450000000 {
+        poke64(AUD_LAST_TSC, now)
+        set ns: uint8 = (peek8(AUD_STEP) + 1) & 15
+        poke8(AUD_STEP, ns)
+        set f: uint32 = track_note(peek8(AUD_TRACK), ns)
+        if f > 0 { audio_speaker_on(f) } else { audio_speaker_off() }
+        return true
+    }
+    return false
+}

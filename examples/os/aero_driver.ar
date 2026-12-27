@@ -1,0 +1,30 @@
+// ============================================================================
+// AERO NATIVE WINDOWS KERNEL DRIVER (.sys) ORNEGI
+// PE32+ x64, IMAGE_SUBSYSTEM_NATIVE (1), /DRIVER, ZERO user-mode DLL bagimliligi!
+// Derleme: aero examples/os/driver.arc
+// ============================================================================
+
+use cpu
+
+packed struct DriverHeader {
+    magic: uint32
+    version: uint16
+    flags: uint16
+    timestamp: uint64
+}
+
+export fn aero_driver_header_size() -> int64 => sizeof(DriverHeader)
+
+export fn aero_driver_checksum(a: uint64, b: uint64) -> uint64 {
+    return (a ^ b) + (sizeof(DriverHeader) as uint64)
+}
+
+// Gercek Windows Cekirdek Surucusu Giris Noktasi (STATUS_SUCCESS = 0)
+driver fn DriverEntry(driver_object: *void, registry_path: *void) -> int32 {
+    set _ticks = cpu.rdtsc()
+    set _hdr_sz = aero_driver_header_size()
+    if _hdr_sz == 16 {
+        return 0
+    }
+    return -1
+}

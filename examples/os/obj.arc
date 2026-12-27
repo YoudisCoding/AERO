@@ -1,0 +1,6 @@
+source = "aero_math_lib.ar"
+output = "build/AeroMath.obj"
+file_type = "obj"
+mode = "object"
+optimization = "release"
+target = "x86_64-pc-windows-msvc"

@@ -1,0 +1,170 @@
+// ============================================================================
+// AERO Güvenli Modlama ve Sandbox Bellek Editleme Mimarisi — Tam Örnek
+// Derle ve çalıştır: aero run examples/safe_modding_demo.ar
+// ============================================================================
+
+use modding
+use memedit
+use debug
+
+// Mod 1: Ateş Kılıcı hasar filtresi (+15 bonus hasar)
+function mod_fire_sword(dmg: int) -> int {
+    return dmg + 15
+}
+
+// Mod 2: Kritik Vuruş hasar filtresi (x2 hasar)
+function mod_crit_hit(dmg: int) -> int {
+    return dmg * 2
+}
+
+// Mod 3: Seviye atlama olay dinleyicisi (güvenli sandbox içinde çalışır!)
+function mod_on_level_up(new_level: int) {
+    print($"  [Mod Olayı] Yeni seviye algılandı: {new_level} (aktif mod: {modding.active_mod()})")
+    // İzinli state güncellemesi (clamping otomatik uygulanır!)
+    modding.set_int("player.hp", 999999)
+    // Salt-okunur alana yazma denemesi -> sandbox otomatik engeller!
+    set denied = modding.set_int("server.tick_rate", 999)
+    print($"  [Sandbox Koruması] server.tick_rate yazma sonucu: {denied}")
+}
+
+function main() {
+    print("============================================================")
+    print("  AERO GÜVENLİ MODLAMA & SANDBOX BELLEK EDİTLEME DEMOSU")
+    print("============================================================")
+
+    // ------------------------------------------------------------------------
+    // 1. HOST UYGULAMA: Modlanabilir Alanları İzin & Sınırlarla Dışa Aç
+    // ------------------------------------------------------------------------
+    modding.reset()
+    modding.expose_int("player.hp", 100, 1, 500, true)          // RW, [1..500] clamp
+    modding.expose_int("player.gold", 250, 0, 1000000, true)    // RW
+    modding.expose_float("player.speed", 10.0, 1.0, 30.0, true) // RW, [1.0..30.0] clamp
+    modding.expose_str("game.banner", "AERO RPG Vanilla", true) // RW
+    modding.expose_int("server.tick_rate", 60, 30, 120, false)  // READ-ONLY!
+
+    set pre_mod_snap = modding.snapshot_state()
+
+    // ------------------------------------------------------------------------
+    // 2. YETKİ TABANLI MOD KAYDI & SANDBOX DENETİMİ
+    // ------------------------------------------------------------------------
+    modding.register_mod("fire_mod", "Ateş Kılıcı", "1.0.0", "Alex", "state:read,state:write,event:hook")
+    modding.register_mod("crit_mod", "Kritik Vuruş", "1.2.0", "Alex", "event:hook")
+    modding.register_mod("readonly_hud", "Sadece Okuma HUD", "1.0.0", "Alex", "state:read")
+
+    // Modların kendi sandbox'ları içinde hook kaydetmesi
+    modding.begin_mod("fire_mod")
+    modding.on_filter("calc_damage", 10, mod_fire_sword)
+    modding.on("on_level_up", mod_on_level_up)
+    modding.end_mod()
+
+    modding.begin_mod("crit_mod")
+    modding.on_filter("calc_damage", 20, mod_crit_hit)
+    modding.end_mod()
+
+    // Sadece-okuma HUD modunun izinsiz yazma denemesi -> ENGELLENİR!
+    modding.begin_mod("readonly_hud")
+    set hud_write_ok = modding.set_int("player.gold", 999999)
+    modding.end_mod()
+    debug.assert(!hud_write_ok, "readonly_hud modunun yazmasi engellenmeliydi!")
+
+    // ------------------------------------------------------------------------
+    // 3. ÖNCELİK SIRALI NATIVE FİLTRE VE OLAY BORU HATTI
+    // ------------------------------------------------------------------------
+    // Base 20 -> fire_mod (+15 = 35) -> crit_mod (*2 = 70)
+    set final_dmg = modding.emit_filter("calc_damage", 20)
+    print($"[1] Filtre Zinciri Hasar: 20 -> {final_dmg} (beklenen: 70)")
+    debug.assert(final_dmg == 70, "Filtre zinciri 70 donmeliydi!")
+
+    // crit_mod kapatıldığında otomatik devreden çıkar -> 20 + 15 = 35
+    modding.enable_mod("crit_mod", false)
+    set no_crit_dmg = modding.emit_filter("calc_damage", 20)
+    print($"[2] crit_mod kapatılınca Hasar: {no_crit_dmg} (beklenen: 35)")
+    debug.assert(no_crit_dmg == 35, "crit_mod kapaliyken 35 donmeliydi!")
+
+    // Olay tetikleme: fire_mod 999999 yazar ama [1..500] clamp ile 500 olur!
+    modding.emit("on_level_up", 5)
+    set clamped_hp = modding.get_int("player.hp")
+    print($"[3] Clamp Sonrası player.hp: {clamped_hp} (max limit 500)")
+    debug.assert(clamped_hp == 500, "player.hp 500 ile sinirlanmaliydi!")
+    debug.assert(modding.get_int("server.tick_rate") == 60, "tick_rate degismemeliydi!")
+
+    // ------------------------------------------------------------------------
+    // 4. ATOMİK GERİ ALMA (ROLLBACK) & .amod YAMA YÜKLEYİCİ
+    // ------------------------------------------------------------------------
+    modding.rollback_state(pre_mod_snap)
+    debug.assert(modding.get_int("player.hp") == 100, "Rollback player.hp'yi 100'e dondurmeliydi!")
+
+    set patch_ok = modding.load_patch_file("examples/balance_boost.amod")
+    print($"[4] .amod Yama Yüklendi: {patch_ok} | HP={modding.get_int(\"player.hp\")} | Banner={modding.get_str(\"game.banner\")}")
+    debug.assert(patch_ok, ".amod yamasi yuklenmeliydi!")
+    debug.assert(modding.get_int("player.hp") == 250, ".amod player.hp = 250 olmaliydi!")
+    print($"[5] Kayıtlı Mod Sayısı: {modding.mod_count()} | Engellenen İhlal: {modding.violation_count()}")
+
+    // ------------------------------------------------------------------------
+    // 5. SANDBOX BELLEK & KAYIT DOSYASI (SAVE) EDİTLEME (memedit)
+    // ------------------------------------------------------------------------
+    print("\n--- SANDBOX BELLEK TARAMA, AOB PATTERN, DIFF & UNDO ---")
+    set buf = memedit.alloc(128)
+    memedit.write_str(buf, 0, "AEROSAVE") // Magic header @ 0x00
+    memedit.write_i32(buf, 16, 100)       // Skor 1 @ 0x10
+    memedit.write_i32(buf, 32, 100)       // Oyuncu Altını @ 0x20
+    memedit.write_f64(buf, 48, 99.5)      // Enerji @ 0x30
+    memedit.patch_bytes(buf, 64, "DE AD BE EF 13 37")
+
+    set snap0 = memedit.snapshot(buf)
+    set hash_before = memedit.sha256(buf)
+
+    // Çok aşamalı değer taraması (Cheat-Engine akışı — tamamen kendi sandbox buffer'ında!)
+    set scan = memedit.scan_i32(buf, 100)
+    print($"[6] İlk Tarama (değer=100): {memedit.scan_count(scan)} adres bulundu")
+    debug.assert(memedit.scan_count(scan) == 2, "2 eslesme bulunmaliydi!")
+
+    // Oyun içinde altın 100 -> 145 oldu, skor 100 kaldı
+    memedit.write_i32(buf, 32, 145)
+    set remaining = memedit.next_scan_increased(scan)
+    set gold_offset = memedit.scan_get(scan, 0)
+    print($"[7] Artan Değer Taraması: {remaining} adres kaldı -> Offset 0x20 ({gold_offset})")
+    debug.assert(remaining == 1 && gold_offset == 32, "Altin adresi 32 bulunmaliydi!")
+
+    // Altını güvenle 5000 yap, diff al, sonra Undo ile geri al!
+    memedit.write_i32(buf, gold_offset, 5000)
+    debug.assert(memedit.read_i32(buf, gold_offset) == 5000, "Altin 5000 olmaliydi!")
+    print($"[8] Snapshot Diff ({memedit.diff_count(buf, snap0)} bayt değişti):")
+    print(memedit.diff_summary(buf, snap0))
+
+    // AOB Wildcard Pattern Tarama ("DE AD ?? EF 13 ??")
+    set pscan = memedit.scan_pattern(buf, "DE AD ?? EF 13 ??")
+    debug.assert(memedit.scan_count(pscan) == 1 && memedit.scan_get(pscan, 0) == 64, "AOB pattern 64'te bulunmaliydi!")
+    print($"[9] AOB Pattern 'DE AD ?? EF 13 ??' bulundu -> Offset {memedit.scan_get(pscan, 0)}")
+
+    // Undo (5000 -> 145) & Snapshot Restore (145 -> 100)
+    memedit.undo(buf)
+    debug.assert(memedit.read_i32(buf, gold_offset) == 145, "Undo 145'e dondurmeliydi!")
+    memedit.restore(buf, snap0)
+    debug.assert(memedit.sha256(buf) == hash_before, "Restore sonrasi SHA-256 eslesmeliydi!")
+
+    // Salt-okunur kilit testi & sınır dışı yazma koruması
+    memedit.set_readonly(buf, true)
+    debug.assert(!memedit.write_i32(buf, 32, 999), "Read-only buffer yazmaya izin vermemeliydi!")
+    memedit.set_readonly(buf, false)
+    debug.assert(!memedit.write_i32(buf, 500, 123), "Sinir disi offset reddedilmeliydi!")
+
+    // Güvenli .sav kaydetme & otomatik .bak yedekleme testi
+    set save_path = "build/test_player.sav"
+    memedit.save_file(buf, save_path, false)
+    memedit.write_i32(buf, 32, 7777)
+    memedit.save_file(buf, save_path, true) // Otomatik test_player.sav.bak oluşturur!
+    set reloaded = memedit.load_file(save_path)
+    debug.assert(memedit.read_i32(reloaded, 32) == 7777, "Kaydedilen dosya 7777 icermeliydi!")
+
+    print("\n[10] Hex Dump (ilk 32 bayt):")
+    print(memedit.hex_dump(reloaded, 0, 32))
+
+    memedit.scan_free(scan)
+    memedit.scan_free(pscan)
+    memedit.snapshot_free(snap0)
+    memedit.free(buf)
+    memedit.free(reloaded)
+
+    print("\nTÜM GÜVENLİ MODLAMA VE SANDBOX BELLEK TESTLERİ BAŞARIYLA GEÇTİ!")
+}

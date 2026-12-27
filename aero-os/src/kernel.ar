@@ -1,0 +1,54 @@
+// ============================================================================
+// AERO-OS v0.3 — 100% Pure AERO 64-Bit Graphical Operating System Kernel
+// Features:
+//   - 10 Real Uploaded Frutiger Aero Wallpapers (random photo on every boot!)
+//   - Smooth Rounded Translucent Aero Glass UI & Multi-Tab Firefox Aero
+//   - Real PCI + Intel E1000 NIC Driver + ARP + IPv4 + DNS + TCP + HTTP/1.0
+//   - Real PIT Hardware Speaker Audio + Frutiger MP3/Synth Player
+//   - Self-Hosted In-OS AERO-to-x86_64 Native Compiler (aeroc) & .aex Loader!
+//   - Strict 8 MB Eco RAM Architecture + Turkish-Q Keyboard + Setup Wizard
+// ============================================================================
+
+use cpu, serial, vga
+
+module memory = connect("memory.ar")
+module gfx = connect("gfx.ar")
+module input = connect("input.ar")
+module ramfs = connect("ramfs.ar")
+module net = connect("net.ar")
+module audio = connect("audio.ar")
+module shell = connect("aero_shell.ar")
+module wizard = connect("wizard.ar")
+module desktop = connect("desktop.ar")
+
+const STATE_BOOT_TSC: uint64 = 0x100010
+
+kernel fn main() {
+    cpu.cli()
+    poke64(STATE_BOOT_TSC, cpu.rdtsc())
+    serial.init()
+    serial.println("AERO-OS v0.3 Booting (64-bit, 8 MB Eco, E1000 Net, Native AEX)...")
+
+    memory.mem_init()
+    ramfs.fs_init()
+    audio.audio_init()
+    net.net_init()
+
+    if !gfx.gfx_init() {
+        vga.clear(vga.color(15, 1))
+        vga.print_at(2, 2, "AERO-OS v0.3: VBE 32-bit Grafik Modu bulunamadi!", vga.color(14, 1))
+        vga.print_at(2, 4, "VirtualBox/QEMU/VMware ekran kartini VBoxVGA/StdVGA yapin.", vga.color(15, 1))
+        while true { cpu.hlt() }
+    }
+
+    input.input_init(gfx.gfx_w(), gfx.gfx_h())
+    shell.shell_init()
+
+    // Decode smooth bilinear 800x600 photo from random boot-loaded Frutiger wallpaper!
+    gfx.gfx_build_wallpaper()
+    serial.println("Photo wallpaper decoded! Starting Setup Wizard...")
+
+    wizard.wizard_run()
+    serial.println("Entering AERO-OS v0.3 Frutiger Aero Desktop!")
+    desktop.desktop_run()
+}

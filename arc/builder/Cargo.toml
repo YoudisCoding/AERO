@@ -1,0 +1,20 @@
+[package]
+name = "arc_builder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aero_diagnostics = { path = "../../compiler/diagnostics" }
+aero_lexer = { path = "../../compiler/lexer" }
+aero_ast = { path = "../../compiler/ast" }
+aero_parser = { path = "../../compiler/parser" }
+aero_types = { path = "../../compiler/types" }
+aero_semantic = { path = "../../compiler/semantic" }
+aero_ir = { path = "../../compiler/ir" }
+aero_optimizer = { path = "../../compiler/optimizer" }
+aero_codegen = { path = "../../compiler/codegen" }
+aero_linker = { path = "../../compiler/linker" }
+arc_lexer = { path = "../lexer" }
+arc_parser = { path = "../parser" }
+arc_validator = { path = "../validator" }

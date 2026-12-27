@@ -1,0 +1,150 @@
+use ai
+use debug
+use time
+use string
+
+function main() {
+    print("=== AERO NATIVE AI ENGINE TEST ===")
+
+    // 1. Real Neural Network (MLP + Backpropagation + Adam) learning XOR!
+    set t0 = time.perf_ns()
+    set xor_net = ai.mlp_new(2, 8, 1)
+    ai.mlp_set_lr(xor_net, 0.05)
+
+    set xor_ds = ai.dataset_new(2, 1)
+    ai.dataset_add2_1(xor_ds, 0.0, 0.0, 0.0)
+    ai.dataset_add2_1(xor_ds, 0.0, 1.0, 1.0)
+    ai.dataset_add2_1(xor_ds, 1.0, 0.0, 1.0)
+    ai.dataset_add2_1(xor_ds, 1.0, 1.0, 0.0)
+
+    set loss = ai.mlp_train(xor_net, xor_ds, 1500)
+    set train_ms = (time.perf_ns() - t0) as float64 / 1000000.0
+    set p00 = ai.mlp_predict2(xor_net, 0.0, 0.0)
+    set p01 = ai.mlp_predict2(xor_net, 0.0, 1.0)
+    set p10 = ai.mlp_predict2(xor_net, 1.0, 0.0)
+    set p11 = ai.mlp_predict2(xor_net, 1.0, 1.0)
+
+    debug.assert(loss < 0.01, "XOR network failed to converge")
+    debug.assert(p00 < 0.1 and p11 < 0.1, "XOR 0 cases failed")
+    debug.assert(p01 > 0.9 and p10 > 0.9, "XOR 1 cases failed")
+    print($"[1/5 NeuralNet XOR] 1500 epochs in {train_ms} ms | loss={loss}")
+    print($"    0^0={p00}, 0^1={p01}, 1^0={p10}, 1^1={p11}")
+
+    // Save & reload trained neural model from disk!
+    debug.assert(ai.mlp_save(xor_net, "build/xor_brain.aeromodel"), "mlp_save failed")
+    set loaded_net = ai.mlp_load("build/xor_brain.aeromodel")
+    set loaded_p10 = ai.mlp_predict2(loaded_net, 1.0, 0.0)
+    debug.assert(loaded_p10 > 0.9, "reloaded neural model failed")
+    print($"    Saved & reloaded .aeromodel => 1^0={loaded_p10}")
+    ai.mlp_free(xor_net)
+    ai.mlp_free(loaded_net)
+    ai.dataset_free(xor_ds)
+
+    // 2. Custom Multi-Layer Deep Classifier with native float64[] arrays!
+    set clf = ai.net_new()
+    ai.net_add_layer(clf, 3, 10, "relu")
+    ai.net_add_layer(clf, 10, 3, "sigmoid")
+    ai.mlp_set_lr(clf, 0.04)
+
+    set cds = ai.dataset_new(3, 3)
+    ai.dataset_add(cds, [0.9, 0.1, 0.1], [1.0, 0.0, 0.0])
+    ai.dataset_add(cds, [0.8, 0.2, 0.1], [1.0, 0.0, 0.0])
+    ai.dataset_add(cds, [0.1, 0.9, 0.1], [0.0, 1.0, 0.0])
+    ai.dataset_add(cds, [0.2, 0.8, 0.1], [0.0, 1.0, 0.0])
+    ai.dataset_add(cds, [0.1, 0.1, 0.9], [0.0, 0.0, 1.0])
+    ai.dataset_add(cds, [0.1, 0.2, 0.8], [0.0, 0.0, 1.0])
+    set closs = ai.mlp_train(clf, cds, 800)
+    set cls0 = ai.mlp_predict_class(clf, [0.95, 0.05, 0.05])
+    set cls1 = ai.mlp_predict_class(clf, [0.05, 0.95, 0.05])
+    set cls2 = ai.mlp_predict_class(clf, [0.05, 0.05, 0.95])
+    set probs = ai.mlp_predict(clf, [0.05, 0.05, 0.95])
+    debug.assert(cls0 == 0 and cls1 == 1 and cls2 == 2, "3-class classification failed")
+    debug.assert(probs.len() == 3 and probs[2] > 0.85, "output vector check failed")
+    print($"[2/5 Deep Classifier] 3-class loss={closs}, classes=({cls0},{cls1},{cls2}), p[2]={probs[2]}")
+    ai.mlp_free(clf)
+    ai.dataset_free(cds)
+
+    // 3. Native Tensor Matrix Engine (MatMul + Softmax + Cosine Sim + 128x128 speed)
+    set ta = ai.tensor_new(2, 2)
+    set tb = ai.tensor_new(2, 2)
+    ai.tensor_set(ta, 0, 0, 1.0)
+    ai.tensor_set(ta, 0, 1, 2.0)
+    ai.tensor_set(ta, 1, 0, 3.0)
+    ai.tensor_set(ta, 1, 1, 4.0)
+    ai.tensor_set(tb, 0, 0, 5.0)
+    ai.tensor_set(tb, 0, 1, 6.0)
+    ai.tensor_set(tb, 1, 0, 7.0)
+    ai.tensor_set(tb, 1, 1, 8.0)
+    set tc = ai.tensor_matmul(ta, tb)
+    debug.assert(ai.tensor_get(tc, 0, 0) == 19.0 and ai.tensor_get(tc, 1, 1) == 50.0, "matmul failed")
+    set sim = ai.tensor_cosine_sim(ta, ta)
+    debug.assert(sim > 0.999, "cosine sim failed")
+
+    set m1 = ai.tensor_rand(128, 128)
+    set m2 = ai.tensor_rand(128, 128)
+    set mt0 = time.perf_ns()
+    set m3 = ai.tensor_matmul(m1, m2)
+    set mm_ms = (time.perf_ns() - mt0) as float64 / 1000000.0
+    print($"[3/5 Tensor Engine] 2x2 matmul=(19,50), cos_sim={sim}, 128x128 matmul={mm_ms} ms")
+    ai.tensor_free(ta)
+    ai.tensor_free(tb)
+    ai.tensor_free(tc)
+    ai.tensor_free(m1)
+    ai.tensor_free(m2)
+    ai.tensor_free(m3)
+
+    // 4. Trainable Offline Turkish/English Chatbot AI (TF-IDF + Char 3-grams)
+    set bot = ai.bot_new()
+    ai.bot_learn(bot, "selam", "merhaba selam hey gunaydin", "Merhaba! Ben AERO yerel yapay zekasiyim.")
+    ai.bot_learn(bot, "hiz", "aero hizli mi performans benchmark", "AERO LLVM 23 ile dogrudan x64 makine kodu uretir!")
+    ai.bot_learn(bot, "grafik", "ekran cizimi oyun pencere grafik", "graphics.window ile 60 FPS canli cizim yapabilirsin!")
+    ai.bot_train(bot)
+
+    set r1 = ai.bot_reply(bot, "merhabalar nasilsin")
+    set i1 = ai.bot_intent(bot)
+    set c1 = ai.bot_confidence(bot)
+    debug.assert(string.equals(i1, "selam"), "bot greeting intent failed")
+
+    set r2 = ai.bot_reply(bot, "aero gercekten hizli calisiyor mu")
+    set i2 = ai.bot_intent(bot)
+    debug.assert(string.equals(i2, "hiz"), "bot speed intent failed")
+    debug.assert(ai.bot_save(bot, "build/aero_asistan.aerobot"), "bot_save failed")
+    set bot2 = ai.bot_load("build/aero_asistan.aerobot")
+    set r3 = ai.bot_reply(bot2, "ekrana oyun cizimi")
+    debug.assert(string.equals(ai.bot_intent(bot2), "grafik"), "reloaded bot failed")
+    print($"[4/5 Chatbot AI] '{i1}' ({c1}) => {r1}")
+    print($"    '{i2}' => {r2}")
+    print($"    Reloaded .aerobot ('grafik') => {r3}")
+    ai.bot_free(bot)
+    ai.bot_free(bot2)
+
+    // 5. Q-Learning Reinforcement Learning Agent (learns 5-cell corridor to goal=4!)
+    set agent = ai.qlearn_new(5, 2, 0.2, 0.95)
+    // Action 0 = Left, Action 1 = Right; Goal at state 4 (+10 reward)
+    for ep in 0..200 {
+        set state: int32 = 0
+        for step in 0..20 {
+            if state == 4 { break }
+            set act = ai.qlearn_choose(agent, state, 0.25)
+            set next_s: int32 = state
+            if act == 1 {
+                next_s = state + 1
+            } else if state > 0 {
+                next_s = state - 1
+            }
+            set rew = -0.1
+            if next_s == 4 { rew = 10.0 }
+            ai.qlearn_update(agent, state, act, rew, next_s)
+            state = next_s
+        }
+    }
+    set b0 = ai.qlearn_best(agent, 0)
+    set b1 = ai.qlearn_best(agent, 1)
+    set b2 = ai.qlearn_best(agent, 2)
+    set b3 = ai.qlearn_best(agent, 3)
+    debug.assert(b0 == 1 and b1 == 1 and b2 == 1 and b3 == 1, "Q-Learning policy failed")
+    print($"[5/5 Q-Learning RL] Learned optimal policy for states 0..3: ({b0}, {b1}, {b2}, {b3}) -> GOAL!")
+    ai.qlearn_free(agent)
+
+    print("ALL 5 NATIVE AI SUBSYSTEMS PASSED!")
+}

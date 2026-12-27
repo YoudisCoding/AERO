@@ -1,0 +1,135 @@
+{
+  "Main Entry": {
+    "prefix": "main",
+    "body": [
+      "function main():",
+      "    print(\"${1:Hello from AERO!}\")"
+    ],
+    "description": "AERO main entry function (brace-free)"
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": [
+      "function ${1:name}(${2:a: int32}) -> ${3:int32}:",
+      "    $0"
+    ],
+    "description": "Define an AERO function (brace-free)"
+  },
+  "Export DLL Function": {
+    "prefix": "exportfn",
+    "body": [
+      "export function ${1:add}(a: int32, b: int32) -> int32:",
+      "    return ${2:a + b}"
+    ],
+    "description": "Export a C-ABI function for AERO DLL / module"
+  },
+  "If Else": {
+    "prefix": "if",
+    "body": [
+      "if ${1:kosul}:",
+      "    ${2:print(\"Evet\")}",
+      "else:",
+      "    ${3:print(\"Hayir\")}"
+    ],
+    "description": "Brace-free if/else block"
+  },
+  "Counted Loop": {
+    "prefix": "loop",
+    "body": [
+      "loop (${1:10}) as ${2:i}:",
+      "    print(!\"Tur !${2:i}\")"
+    ],
+    "description": "AERO counted loop (brace-free + ! interpolation)"
+  },
+  "UI Window": {
+    "prefix": "uiwindow",
+    "body": [
+      "use ui",
+      "",
+      "ui.window(\"${1:My AERO App}\"):",
+      "    ui.size(${2:800}, ${3:600})",
+      "    ui.background(\"#202020\")",
+      "    ui.text(\"${4:Hello AERO!}\")",
+      "    ui.button(\"Click Me\"):",
+      "        print(\"Button clicked\")"
+    ],
+    "description": "Native Win32 AERO GUI window (brace-free)"
+  },
+  "Connect Module": {
+    "prefix": "module",
+    "body": [
+      "module ${1:calc} = connect(\"${2:modules/calculator.ar}\")"
+    ],
+    "description": "Connect an AERO module"
+  },
+  "Dark Native Win32 GUI": {
+    "prefix": "uidark",
+    "body": [
+      "use ui",
+      "",
+      "function on_click():",
+      "    ui.set_text(ui.state_get(\"lbl\"), \"Tiklandi!\")",
+      "",
+      "function on_init():",
+      "    ui.listbox_add(ui.state_get(\"list\"), \"Oge 1\")",
+      "",
+      "function main():",
+      "    ui.begin(\"${1:AERO Studio App}\")",
+      "    ui.size(960, 620)",
+      "    ui.background(\"#0F172A\")",
+      "    ui.at(20, 16, 400, 28)",
+      "    ui.state_set(\"lbl\", ui.heading(\"${2:Baslik}\"))",
+      "    ui.at(20, 56, 320, 420)",
+      "    ui.state_set(\"list\", ui.listbox(320, 420))",
+      "    ui.at(20, 490, 180, 36)",
+      "    set b = ui.btn(\"${3:Calistir}\", on_click)",
+      "    ui.set_color(b, \"#2563EB\")",
+      "    ui.on_init(on_init)",
+      "    ui.run()"
+    ],
+    "description": "Modern dark-mode Win32 GUI with absolute positioning, ListBox, and callbacks"
+  },
+  "Typed Memory Scanner + Apply All + Freeze": {
+    "prefix": "memscan",
+    "body": [
+      "use memedit",
+      "",
+      "set buf = memedit.alloc(4096)",
+      "memedit.write_typed(buf, 0x80, \"INT\", \"1000\")",
+      "set sc = memedit.scan_typed(buf, \"${1|INT,INT64,WORD,BYTE,FLOAT,DOUBLE,STRING,UTF16,AOB,POINTER,ALL|}\", \"${2:1000}\")",
+      "set n = memedit.scan_count(sc)",
+      "loop (n) as i:",
+      "    print(memedit.scan_format_row(sc, i))",
+      "memedit.apply_all(buf, sc, \"INT\", \"${3:9999}\")",
+      "memedit.scan_free(sc)",
+      "memedit.free(buf)"
+    ],
+    "description": "Typed memory scan (INT/INT64/WORD/BYTE/FLOAT/DOUBLE/STRING/UTF16/AOB/POINTER/ALL) + Apply All"
+  },
+  "Who Writes Watchpoint": {
+    "prefix": "whowrites",
+    "body": [
+      "use memedit",
+      "",
+      "set wp = memedit.watch_add(${1:buf}, ${2:0x80}, ${3:4}, \"${4:PlayerHealth}\")",
+      "memedit.watch_set_tag(\"${5:CombatSystem::TakeDamage}\")",
+      "memedit.write_i32(${1:buf}, ${2:0x80}, ${6:85})",
+      "memedit.watch_clear_tag()",
+      "print(memedit.watch_summary(wp))",
+      "memedit.watch_remove(wp)"
+    ],
+    "description": "Register a safe Who Writes watchpoint and print grouped write summary"
+  },
+  "Static PE32+ Analyzer": {
+    "prefix": "peanalyze",
+    "body": [
+      "use pe",
+      "",
+      "set h = pe.open(\"${1:build/App.exe}\")",
+      "if pe.is_valid(h):",
+      "    print(pe.summary(h))",
+      "pe.close(h)"
+    ],
+    "description": "Analyze a Windows PE32/PE32+ executable or DLL"
+  }
+}

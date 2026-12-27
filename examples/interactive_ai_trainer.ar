@@ -1,0 +1,206 @@
+use ai
+use graphics
+use mouse
+use keyboard
+use time
+
+const WIN_W: int32 = 920
+const WIN_H: int32 = 560
+const MAP_X: int32 = 590
+const MAP_Y: int32 = 90
+const MAP_SIZE: int32 = 288
+const CELL: int32 = 8
+
+function create_brain() -> int64 {
+    set net = ai.net_new()
+    ai.net_add_layer(net, 2, 8, "tanh")
+    ai.net_add_layer(net, 8, 6, "tanh")
+    ai.net_add_layer(net, 6, 1, "sigmoid")
+    ai.mlp_set_lr(net, 0.035)
+    return net
+}
+
+function draw_decision_map(
+    net: int64,
+    win: int64,
+    pts_x: float64[],
+    pts_y: float64[],
+    pts_lbl: int64[]
+) {
+    set steps = MAP_SIZE / CELL
+    for gy in 0..steps {
+        set fy = (gy as float64) / ((steps - 1) as float64)
+        for gx in 0..steps {
+            set fx = (gx as float64) / ((steps - 1) as float64)
+            set pred = ai.mlp_predict2(net, fx, fy)
+            set r = (18.0 + pred * 230.0) as int32
+            set g = (30.0 + pred * 175.0) as int32
+            set b = (68.0 + (1.0 - pred) * 115.0) as int32
+            set px = MAP_X + (gx as int32) * CELL
+            set py = MAP_Y + (gy as int32) * CELL
+            for dy in 0..CELL {
+                for dx in 0..CELL {
+                    graphics.set_pixel_rgb(win, px + (dx as int32), py + (dy as int32), r, g, b)
+                }
+            }
+        }
+    }
+
+    graphics.draw_rect(win, MAP_X - 2, MAP_Y - 2, MAP_SIZE + 4, MAP_SIZE + 4, "#38BDF8")
+
+    // Egitim noktalarini harita uzerine ciz
+    set n = pts_x.len()
+    for i in 0..n {
+        set px = MAP_X + (pts_x[i] * (MAP_SIZE as float64)) as int32
+        set py = MAP_Y + (pts_y[i] * (MAP_SIZE as float64)) as int32
+        graphics.draw_circle(win, px, py, 8, "#FFFFFF")
+        if pts_lbl[i] == 1 {
+            graphics.draw_circle(win, px, py, 6, "#FACC15")
+        } else {
+            graphics.draw_circle(win, px, py, 6, "#2563EB")
+        }
+    }
+}
+
+function main() {
+    // 1. Yapay Sinir Agi (2 -> 8 -> 6 -> 1) ve veri setini olustur
+    set net = create_brain()
+    set ds = ai.dataset_new(2, 1)
+
+    // Baslangic ornek verileri (XOR) — pencere acilinca hemen egitime baslar
+    set pts_x: float64[] = [0.15, 0.85, 0.85, 0.15]
+    set pts_y: float64[] = [0.15, 0.85, 0.15, 0.85]
+    set pts_lbl: int64[] = [0, 0, 1, 1]
+
+    for i in 0..pts_x.len() {
+        ai.dataset_add2_1(ds, pts_x[i], pts_y[i], pts_lbl[i] as float64)
+    }
+
+    set win = graphics.window("AERO AI Egitim Studyosu | Sol Tik: 0  Sag Tik: 1  S: Kaydet  R: Sifirla", WIN_W, WIN_H)
+    set epoch = 0
+    set loss = 1.0
+    set prev_left = false
+    set prev_right = false
+    set prev_s = false
+    set prev_r = false
+    set saved_banner = 0
+
+    print("AERO AI Egitim Studyosu basladi!")
+    print("  Sol tik (haritada): Mavi (0) ornek ekle")
+    print("  Sag tik (haritada): Sari (1) ornek ekle")
+    print("  S tusu: Modeli 'benim_ai.aeromodel' olarak kaydet")
+    print("  R tusu: Beyni ve verileri sifirla")
+
+    while graphics.is_open(win) {
+        set mx = graphics.mouse_x(win)
+        set my = graphics.mouse_y(win)
+        set in_map = mx >= MAP_X and mx <= MAP_X + MAP_SIZE and my >= MAP_Y and my <= MAP_Y + MAP_SIZE
+
+        // 2. Fare tiklamasiyla canli yeni egitim verisi ekleme
+        set cur_left = graphics.mouse_down(win)
+        set cur_right = mouse.is_right_down()
+
+        if in_map and cur_left and not prev_left {
+            set nx = ((mx - MAP_X) as float64) / (MAP_SIZE as float64)
+            set ny = ((my - MAP_Y) as float64) / (MAP_SIZE as float64)
+            ai.dataset_add2_1(ds, nx, ny, 0.0)
+            pts_x.push(nx)
+            pts_y.push(ny)
+            pts_lbl.push(0)
+            print($"+ Ornek eklendi [SINIF 0 / MAVI]: ({nx}, {ny}) | Toplam={pts_x.len()}")
+        }
+
+        if in_map and cur_right and not prev_right {
+            set nx = ((mx - MAP_X) as float64) / (MAP_SIZE as float64)
+            set ny = ((my - MAP_Y) as float64) / (MAP_SIZE as float64)
+            ai.dataset_add2_1(ds, nx, ny, 1.0)
+            pts_x.push(nx)
+            pts_y.push(ny)
+            pts_lbl.push(1)
+            print($"+ Ornek eklendi [SINIF 1 / SARI]: ({nx}, {ny}) | Toplam={pts_x.len()}")
+        }
+
+        prev_left = cur_left
+        prev_right = cur_right
+
+        // S tusu (VK=83): Egitilen beyni diske kaydet
+        set cur_s = keyboard.is_key_down(83)
+        if cur_s and not prev_s {
+            ai.mlp_save(net, "benim_ai.aeromodel")
+            saved_banner = 90
+            print($"Model kaydedildi: benim_ai.aeromodel (epoch={epoch}, loss={loss})")
+        }
+        prev_s = cur_s
+
+        // R tusu (VK=82): Beyni ve veriyi sifirla
+        set cur_r = keyboard.is_key_down(82)
+        if cur_r and not prev_r {
+            ai.mlp_free(net)
+            ai.dataset_free(ds)
+            net = create_brain()
+            ds = ai.dataset_new(2, 1)
+            pts_x = [0.15, 0.85]
+            pts_y = [0.15, 0.85]
+            pts_lbl = [0, 1]
+            ai.dataset_add2_1(ds, 0.15, 0.15, 0.0)
+            ai.dataset_add2_1(ds, 0.85, 0.85, 1.0)
+            epoch = 0
+            loss = 1.0
+            print("Beyin ve veri seti sifirlandi!")
+        }
+        prev_r = cur_r
+
+        // 3. Canli Backpropagation + Adam egitimi (her karede 6 epoch)
+        if ai.dataset_len(ds) >= 2 {
+            loss = ai.mlp_train(net, ds, 6)
+            epoch += 6
+        }
+
+        // 4. Farenin altindaki noktayi beyne gonder -> noronlar canli parlasin!
+        set fire_x = 0.85
+        set fire_y = 0.15
+        if in_map {
+            fire_x = ((mx - MAP_X) as float64) / (MAP_SIZE as float64)
+            fire_y = ((my - MAP_Y) as float64) / (MAP_SIZE as float64)
+        }
+        set live_pred = ai.mlp_predict2(net, fire_x, fire_y)
+
+        // 5. Ekrani ciz: Sol tarafta canli noron agi, sag tarafta karar haritasi
+        graphics.clear(win, "#070B14")
+        graphics.draw_rect(win, 16, 60, 548, 466, "#1E293B")
+        graphics.draw_text(win, 20, 18, "AERO AI EGITIM STUDYOSU", "#38BDF8")
+        graphics.draw_text(win, 460, 18, $"EPOCH {epoch}", "#FACC15")
+
+        graphics.draw_text(win, 42, 72, "IN", "#94A3B8")
+        graphics.draw_text(win, 195, 72, "H1", "#94A3B8")
+        graphics.draw_text(win, 355, 72, "H2", "#94A3B8")
+        graphics.draw_text(win, 502, 72, "OUT", "#94A3B8")
+
+        // Parlayan noron noktalari ve camgobegi/kirmizi agirlik cizgileri
+        ai.draw_brain(net, win, 22, 92, 536, 420)
+
+        // Karar haritasi ve bilgiler
+        graphics.draw_text(win, MAP_X, 66, "TIKLA VE EGIT", "#E2E8F0")
+        draw_decision_map(net, win, pts_x, pts_y, pts_lbl)
+
+        set pct = (live_pred * 100.0) as int32
+        graphics.draw_text(win, MAP_X, 396, $"TAHMIN {pct} PCT", "#22D3EE")
+        graphics.draw_text(win, MAP_X, 424, $"VERI {pts_x.len()}", "#94A3B8")
+        graphics.draw_text(win, MAP_X, 452, "SOL 0 / SAG 1", "#FACC15")
+        graphics.draw_text(win, MAP_X, 480, "S KAYDET / R SIFIRLA", "#94A3B8")
+        if saved_banner > 0 {
+            graphics.draw_text(win, MAP_X, 510, "MODEL KAYDEDILDI!", "#22C55E")
+            saved_banner -= 1
+        }
+
+        graphics.present(win)
+        time.sleep_ms(16)
+    }
+
+    // Pencere kapaninca egitilmis modeli otomatik kaydet
+    ai.mlp_save(net, "benim_ai.aeromodel")
+    print($"Tamamlandi! Son model 'benim_ai.aeromodel' olarak kaydedildi (epoch={epoch}, loss={loss}).")
+    graphics.close(win)
+    ai.mlp_free(net)
+    ai.dataset_free(ds)
+}

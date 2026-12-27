@@ -1,0 +1,31 @@
+use ui
+use graphics
+
+function main() {
+    set c = graphics.canvas_new(96, 48)
+    graphics.clear(c, "#184080")
+    graphics.draw_circle(c, 48, 24, 18, "#60D0FF")
+    graphics.save_bmp(c, "build/banner.bmp")
+    graphics.canvas_free(c)
+
+    ui.window("AERO Studio Native Win32 UI v0.2") {
+        ui.size(640, 480)
+        ui.background("#1E222A")
+        ui.menu("File")
+        ui.menu("Help")
+        ui.tabs("General, Settings, About")
+        set lbl = ui.text("AERO Native Controls (DPI-Aware Win32)")
+        ui.row()
+        set inp = ui.input("Alex")
+        ui.button("Apply") {
+            print("Apply clicked")
+        }
+        ui.column()
+        set chk = ui.checkbox("Enable Turbo Mode")
+        set sld = ui.slider(0, 100, 65)
+        set prg = ui.progress(75)
+        set dd = ui.dropdown("Release (-O3), Debug (-O0), Size (-Oz)")
+        set img = ui.image("build/banner.bmp", 96, 48)
+        set pnl = ui.panel("Status Panel", 260, 60)
+    }
+}

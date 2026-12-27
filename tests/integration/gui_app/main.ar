@@ -1,0 +1,13 @@
+use ui
+
+function main() {
+    ui.window("My AERO Native App") {
+        ui.size(640, 420)
+        ui.background("#202020")
+        ui.text("Hello AERO Native Win32 UI!")
+        ui.button("Click Me") {
+            print("Button clicked")
+        }
+        set username = ui.input("Username")
+    }
+}

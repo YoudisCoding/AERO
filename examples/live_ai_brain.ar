@@ -1,0 +1,130 @@
+use ai
+use graphics
+use time
+
+const WIN_W: int32 = 900
+const WIN_H: int32 = 540
+const MAP_X: int32 = 580
+const MAP_Y: int32 = 95
+const MAP_SIZE: int32 = 280
+const CELL: int32 = 8
+
+function draw_decision_map(net: int64, win: int64) {
+    // Draw live 2D neural decision surface heatmap (35x35 grid)
+    set steps = MAP_SIZE / CELL
+    for gy in 0..steps {
+        set fy = (gy as float64) / ((steps - 1) as float64)
+        for gx in 0..steps {
+            set fx = (gx as float64) / ((steps - 1) as float64)
+            set pred = ai.mlp_predict2(net, fx, fy)
+            // Blend deep slate-blue (0.0) -> bright cyan/gold (1.0)
+            set r = (18.0 + pred * 230.0) as int32
+            set g = (30.0 + pred * 175.0) as int32
+            set b = (62.0 + (1.0 - pred) * 110.0) as int32
+            set px = MAP_X + (gx as int32) * CELL
+            set py = MAP_Y + (gy as int32) * CELL
+            for dy in 0..CELL {
+                for dx in 0..CELL {
+                    graphics.set_pixel_rgb(win, px + (dx as int32), py + (dy as int32), r, g, b)
+                }
+            }
+        }
+    }
+    graphics.draw_rect(win, MAP_X - 2, MAP_Y - 2, MAP_SIZE + 4, MAP_SIZE + 4, "#38BDF8")
+
+    // Draw the 4 XOR training target markers on the 2D field
+    graphics.draw_circle(win, MAP_X + 12, MAP_Y + 12, 7, "#0F172A")
+    graphics.draw_circle(win, MAP_X + MAP_SIZE - 12, MAP_Y + MAP_SIZE - 12, 7, "#0F172A")
+    graphics.draw_circle(win, MAP_X + MAP_SIZE - 12, MAP_Y + 12, 7, "#FACC15")
+    graphics.draw_circle(win, MAP_X + 12, MAP_Y + MAP_SIZE - 12, 7, "#FACC15")
+}
+
+function main() {
+    // 4-Layer Deep Neural Network Brain: 2 -> 6 -> 5 -> 1 (14 glowing neurons, 47 live synapses!)
+    set net = ai.net_new()
+    ai.net_add_layer(net, 2, 6, "tanh")
+    ai.net_add_layer(net, 6, 5, "tanh")
+    ai.net_add_layer(net, 5, 1, "sigmoid")
+    ai.mlp_set_lr(net, 0.04)
+
+    set ds = ai.dataset_new(2, 1)
+    ai.dataset_add2_1(ds, 0.0, 0.0, 0.0)
+    ai.dataset_add2_1(ds, 0.0, 1.0, 1.0)
+    ai.dataset_add2_1(ds, 1.0, 0.0, 1.0)
+    ai.dataset_add2_1(ds, 1.0, 1.0, 0.0)
+
+    set win = graphics.window("AERO Live Neural Network Brain (Fareyi sag haritada gezdir!)", WIN_W, WIN_H)
+    set epoch = 0
+    set frame = 0
+    set loss = 1.0
+    set saved_preview = false
+
+    while graphics.is_open(win) {
+        // Train live every frame until loss is super low!
+        if epoch < 1200 {
+            loss = ai.mlp_train(net, ds, 8)
+            epoch += 8
+        }
+
+        // Fire live signal into the brain: either from user's mouse on heatmap OR cycling XOR test inputs!
+        set mx = graphics.mouse_x(win)
+        set my = graphics.mouse_y(win)
+        set in_x = 1.0
+        set in_y = 0.0
+        if mx >= MAP_X and mx <= MAP_X + MAP_SIZE and my >= MAP_Y and my <= MAP_Y + MAP_SIZE {
+            in_x = ((mx - MAP_X) as float64) / (MAP_SIZE as float64)
+            in_y = ((my - MAP_Y) as float64) / (MAP_SIZE as float64)
+        } else {
+            set phase = (frame / 20) % 4
+            match phase {
+                0 => { in_x = 0.0; in_y = 0.0 }
+                1 => { in_x = 0.0; in_y = 1.0 }
+                2 => { in_x = 1.0; in_y = 0.0 }
+                _ => { in_x = 1.0; in_y = 1.0 }
+            }
+        }
+        set out_val = ai.mlp_predict2(net, in_x, in_y)
+
+        // Render dark futuristic neural studio background
+        graphics.clear(win, "#070B14")
+        graphics.draw_rect(win, 16, 62, 536, 444, "#1E293B")
+        graphics.draw_text(win, 20, 18, "AERO LIVE AI BRAIN STUDIO", "#38BDF8")
+        graphics.draw_text(win, 450, 18, $"EPOCH {epoch}", "#FACC15")
+
+        // Layer labels
+        graphics.draw_text(win, 42, 74, "IN", "#94A3B8")
+        graphics.draw_text(win, 190, 74, "H1", "#94A3B8")
+        graphics.draw_text(win, 345, 74, "H2", "#94A3B8")
+        graphics.draw_text(win, 488, 74, "OUT", "#94A3B8")
+
+        // Draw LIVE glowing neural network dots + weighted cyan/red synapse lines!
+        ai.draw_brain(net, win, 20, 92, 526, 400)
+
+        // Right side: Live Decision Heatmap + stats
+        graphics.draw_text(win, MAP_X, 70, "AI DECISION MAP", "#E2E8F0")
+        draw_decision_map(net, win)
+
+        // Restore live input activation before next frame
+        set live_out = ai.mlp_predict2(net, in_x, in_y)
+        set pct = (live_out * 100.0) as int32
+        graphics.draw_text(win, MAP_X, 396, $"OUT {pct} PCT", "#22D3EE")
+        graphics.draw_text(win, MAP_X, 424, $"LAYERS {ai.mlp_layer_count(net)}", "#94A3B8")
+        graphics.draw_text(win, MAP_X, 452, "CYAN +W / RED -W", "#94A3B8")
+        graphics.draw_text(win, MAP_X, 480, "HOVER MAP TO FIRE", "#FACC15")
+
+        graphics.present(win)
+
+        if frame == 34 and not saved_preview {
+            graphics.save_bmp(win, "build/live_ai_brain_preview.bmp")
+            saved_preview = true
+        }
+
+        frame += 1
+        time.sleep_ms(16)
+    }
+
+    graphics.close(win)
+    ai.mlp_free(net)
+    ai.dataset_free(ds)
+    print($"Live AI Brain Studio finished after {frame} frames (epoch={epoch}, loss={loss}).")
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "ARC",
+  "scopeName": "source.arc",
+  "patterns": [
+    { "name": "comment.line.number-sign.arc", "match": "(#|//).*$" },
+    {
+      "name": "entity.name.tag.arc",
+      "match": "^\\s*(source|icon|output|file_type|mode|optimization|target|include|link|debug_info|static_runtime|lto|volume_label)\\b"
+    },
+    {
+      "name": "string.quoted.double.arc",
+      "begin": "\"",
+      "end": "\""
+    },
+    {
+      "name": "constant.language.boolean.arc",
+      "match": "\\b(true|false)\\b"
+    },
+    {
+      "name": "keyword.operator.assignment.arc",
+      "match": "="
+    }
+  ]
+}

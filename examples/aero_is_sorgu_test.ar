@@ -1,0 +1,55 @@
+// ============================================================================
+// AERO `is` DOĞAL SORGU SİSTEMİ CANLI TESTİ
+// ============================================================================
+
+struct Gorev {
+    ad: string
+    aktif: bool
+}
+
+impl Gorev {
+    fn is_alive(self) -> bool => self.aktif
+}
+
+fn main() {
+    print("--- 1. Tek Basina Satirda Direkt Sorgular (Otomatik true/false yazar!) ---")
+    is 2 * 2 = 4
+    is 2 * 2 = 5
+    is 10 > 3
+    is ("explorer.exe") alive
+    is ("hayali_gorev_999.exe") alive
+    is ("hayali_gorev_999.exe") dead
+    is ("Cargo.toml") exists
+
+    print("--- 2. Degisken, if ve assert icinde `is` (bool deger doner) ---")
+    set mat_ok = is 2 * 2 = 4
+    assert(mat_ok, "is 2 * 2 = 4 true olmali")
+    assert(is 2 * 2 not = 5, "is 2 * 2 not = 5 true olmali")
+    assert(is (10) even and is (7) odd, "even & odd")
+    assert(is (-5) negative and is (0) zero and is (8) positive, "sign checks")
+    assert(is (42) int and is ("AERO") string and is (3.14) float, "type checks")
+
+    set bos_dizi: int64[] = []
+    assert(is (bos_dizi) empty, "empty array")
+    assert(is ("   ") blank and is ("") empty, "blank/empty string")
+
+    set opt: int32? = null
+    assert(is (opt) null, "optional null")
+    set dolu: int32? = 99
+    assert(is (dolu) not null, "optional not null")
+
+    // Kullanici Struct'i ile `is (task) alive`!
+    set task = Gorev { ad: "Motor", aktif: true }
+    assert(is (task) alive, "struct method is_alive")
+    assert(is (task) aktif, "struct bool field aktif")
+
+    set kapali = Gorev { ad: "Eski", aktif: false }
+    assert(is (kapali) not alive, "struct not alive")
+
+    set gorev_adi = "explorer.exe"
+    if is (gorev_adi) alive and is 3 * 3 = 9 {
+        print("OK: explorer.exe canli ve 3 * 3 = 9 dogru!")
+    }
+
+    print("=== TUM `is` SORGU TESTLERI %100 GECTI! ===")
+}

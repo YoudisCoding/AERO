@@ -1,0 +1,899 @@
+// ============================================================================
+// AERO-OS v0.4 HD — Crystal-Clear Smooth Frutiger Aero Desktop (1280x720 / 1024x768)
+// Anti-Aliased Segoe UI Typography + Translucent Glass Tabs + 5 Native Apps:
+//   1. Firefox Aero (Glass Tabs + Intel E1000 Live HTTP & Downloader)
+//   2. Dosya Gezgini (RAMFS Explorer: runs .aex native x86_64 binaries!)
+//   3. Komut İstemi (AERO Shell + compile/exec/download/net)
+//   4. MP3 Çalar (Frutiger Aqua Equalizer + PIT Hardware Speaker)
+//   5. AERO Studio IDE (Write AERO -> Compile Real x86_64 .aex -> Run!)
+// ============================================================================
+
+use cpu
+module memory = connect("memory.ar")
+module gfx = connect("gfx.ar")
+module mascot = connect("mascot.ar")
+module input = connect("input.ar")
+module ramfs = connect("ramfs.ar")
+module net = connect("net.ar")
+module audio = connect("audio.ar")
+module aeroc = connect("aeroc.ar")
+module shell = connect("aero_shell.ar")
+module wizard = connect("wizard.ar")
+
+const WIN_BROWSER: int32  = 0
+const WIN_EXPLORER: int32 = 1
+const WIN_TERM: int32     = 2
+const WIN_PLAYER: int32   = 3
+const WIN_STUDIO: int32   = 4
+
+const WIN_BASE: uint64      = 0x100500
+const WIN_STRIDE: uint64    = 32
+const DT_ACTIVE: uint64     = 0x100600
+const DT_START_OPEN: uint64 = 0x100604
+const DT_WIFI_OPEN: uint64  = 0x100605
+const DT_DRAG_WIN: uint64   = 0x100606
+const DT_DRAG_OX: uint64    = 0x100608
+const DT_DRAG_OY: uint64    = 0x10060C
+const DT_EXP_SEL: uint64    = 0x100610
+const DT_NEW_CNT: uint64    = 0x100614
+
+const TERM_IN_BUF: uint64   = 0x107100
+const TERM_IN_LEN: uint64   = 0x107200
+
+const FF_TABS_BASE: uint64  = 0x150000
+const FF_TAB_STRIDE: uint64 = 128
+const FF_CUR_TAB: uint64    = 0x150200
+const FF_URL_FOC: uint64    = 0x150201
+const FF_DL_BYTES: uint64   = 0x150208
+const FF_DL_STATUS: uint64  = 0x150210
+const FF_LINK_CNT: uint64   = 0x150220
+const FF_LINKS_BASE: uint64 = 0x150300
+const FF_HTTP_BODY: uint64  = 0x151000
+const FF_HTTP_LEN: uint64   = 0x150230
+
+const IDE_BUF: uint64       = 0x16C000
+const IDE_LEN: uint64       = 0x16D000
+const IDE_LAST_SZ: uint64   = 0x16D008
+const IDE_STATUS: uint64    = 0x16D010
+
+fn win_addr(id: int32) -> uint64 { return WIN_BASE + ((id as uint64) * WIN_STRIDE) }
+fn win_open(id: int32) -> bool { return peek8(win_addr(id)) != 0 }
+fn win_x(id: int32) -> int32 { return peek32(win_addr(id) + 4) as int32 }
+fn win_y(id: int32) -> int32 { return peek32(win_addr(id) + 8) as int32 }
+fn win_w(id: int32) -> int32 { return peek32(win_addr(id) + 12) as int32 }
+fn win_h(id: int32) -> int32 { return peek32(win_addr(id) + 16) as int32 }
+fn win_set_open(id: int32, v: bool) { poke8(win_addr(id), v ? 1 : 0) }
+fn win_set_pos(id: int32, x: int32, y: int32) { poke32(win_addr(id) + 4, x as uint32); poke32(win_addr(id) + 8, y as uint32) }
+fn win_set_rect(id: int32, x: int32, y: int32, w: int32, h: int32) {
+    poke32(win_addr(id) + 4, x as uint32); poke32(win_addr(id) + 8, y as uint32)
+    poke32(win_addr(id) + 12, w as uint32); poke32(win_addr(id) + 16, h as uint32)
+}
+
+fn pt_in(px: int32, py: int32, rx: int32, ry: int32, rw: int32, rh: int32) -> bool {
+    return px >= rx && px < rx + rw && py >= ry && py < ry + rh
+}
+
+fn active_win() -> int32 {
+    set a: int32 = peek32(DT_ACTIVE) as int32
+    if a >= 0 && a < 5 && win_open(a) { return a }
+    set i: int32 = 4
+    while i >= 0 { if win_open(i) { poke32(DT_ACTIVE, i as uint32); return i }; i = i - 1 }
+    return -1
+}
+
+fn open_app(id: int32) {
+    win_set_open(id, true)
+    poke32(DT_ACTIVE, id as uint32)
+    poke8(DT_START_OPEN, 0)
+    poke8(DT_WIFI_OPEN, 0)
+}
+
+fn buf_eq_lit(p: uint64, l: uint64, lit: string) -> bool {
+    set lp: uint64 = lit as uint64; set ll: uint64 = memory.kstrlen(lit)
+    if l != ll { return false }
+    set i: uint64 = 0
+    while i < l { if peek8(p + i) != peek8(lp + i) { return false }; i = i + 1 }
+    return true
+}
+
+fn buf_sw(p: uint64, l: uint64, lit: string) -> bool {
+    set lp: uint64 = lit as uint64; set ll: uint64 = memory.kstrlen(lit)
+    if l < ll { return false }
+    set i: uint64 = 0
+    while i < ll { if peek8(p + i) != peek8(lp + i) { return false }; i = i + 1 }
+    return true
+}
+
+// ============================================================================
+// FIREFOX AERO — SMOOTH GLASS-TAB BROWSER + REAL E1000 HTTP & DOWNLOADER
+// ============================================================================
+
+fn ff_tab_addr(t: uint8) -> uint64 { return FF_TABS_BASE + ((t as uint64) * FF_TAB_STRIDE) }
+
+fn ff_init_tab(t: uint8, url: string, pid: uint8) {
+    set a: uint64 = ff_tab_addr(t); set len: uint64 = memory.kstrlen(url)
+    poke8(a, 1); poke8(a + 1, pid); poke64(a + 4, len)
+    memory.kmemcpy(a + 16, url as uint64, len); poke8(a + 16 + len, 0)
+}
+
+fn ff_navigate_buf(ptr: uint64, len: uint64) {
+    set a: uint64 = ff_tab_addr(peek8(FF_CUR_TAB))
+    set clen: uint64 = len > 84 ? 84 : len
+    memory.kmemcpy(a + 16, ptr, clen); poke8(a + 16 + clen, 0); poke64(a + 4, clen)
+    poke8(FF_URL_FOC, 0)
+
+    if buf_eq_lit(ptr, clen, "about:home") || buf_eq_lit(ptr, clen, "home") { poke8(a + 1, 0); return }
+    if buf_eq_lit(ptr, clen, "about:downloads") { poke8(a + 1, 1); return }
+    if buf_eq_lit(ptr, clen, "about:network") { poke8(a + 1, 2); return }
+    if buf_eq_lit(ptr, clen, "about:firefox") { poke8(a + 1, 3); return }
+
+    if buf_sw(ptr, clen, "http://") {
+        set got: int64 = net.net_http_get(ptr, clen, FF_HTTP_BODY, 3900)
+        if got > 0 { poke64(FF_HTTP_LEN, got as uint64); poke8(a + 1, 20) }
+        else { poke64(FF_DL_BYTES, got); poke8(a + 1, 21) }
+        return
+    }
+    set fp: uint64 = ptr; set fl: uint64 = clen
+    if buf_sw(ptr, clen, "file://") { fp = ptr + 7; fl = clen - 7 }
+    set idx: int64 = ramfs.fs_find_buf(fp, fl)
+    if idx >= 0 { poke8(a + 1, 10); poke64(a + 112, idx as uint64); return }
+    poke8(a + 1, 21)
+}
+
+fn ff_download_current() {
+    set a: uint64 = ff_tab_addr(peek8(FF_CUR_TAB))
+    set ulen: uint64 = peek64(a + 4)
+    if buf_sw(a + 16, ulen, "http://") {
+        set got: int64 = net.net_http_get(a + 16, ulen, FF_HTTP_BODY, 3900)
+        if got > 0 {
+            set fn_dl: string = "indirilen.html"
+            set _ok: bool = ramfs.fs_write_buf(fn_dl as uint64, memory.kstrlen(fn_dl), FF_HTTP_BODY, got as uint64)
+            poke64(FF_DL_BYTES, got); poke8(FF_DL_STATUS, 1); return
+        }
+    }
+    poke8(FF_DL_STATUS, 2)
+}
+
+fn ff_add_link(x: int32, y: int32, w: int32, h: int32, hp: uint64, hl: uint64) {
+    set c: uint64 = peek64(FF_LINK_CNT)
+    if c >= 8 { return }
+    set s: uint64 = FF_LINKS_BASE + c * 48
+    set cl: uint64 = hl > 30 ? 30 : hl
+    poke32(s, x as uint32); poke32(s + 4, y as uint32); poke32(s + 8, w as uint32); poke32(s + 12, h as uint32)
+    poke8(s + 16, cl as uint8); memory.kmemcpy(s + 17, hp, cl); poke8(s + 17 + cl, 0)
+    poke64(FF_LINK_CNT, c + 1)
+}
+
+fn ff_draw_link(x: int32, y: int32, label: string, href: string) -> int32 {
+    set lw: int32 = gfx.gfx_text_width(label)
+    gfx.gfx_draw_text(x, y, label, 0x000A5EC8)
+    gfx.gfx_fill_rect(x, y + 16, lw, 1, 0x0048A4EE)
+    ff_add_link(x, y - 2, lw, 20, href as uint64, memory.kstrlen(href))
+    return y + 26
+}
+
+fn ff_render_html(x: int32, y: int32, w: int32, h: int32, ptr: uint64, len: uint64) {
+    set cx: int32 = x; set cy: int32 = y; set max_x: int32 = x + w - 24; set max_y: int32 = y + h - 20
+    set in_tag: bool = false; set i: uint64 = 0
+    while i < len && cy < max_y {
+        set ch: byte = peek8(ptr + i)
+        if ch == 60 {
+            if buf_sw(ptr + i, len - i, "<br") || buf_sw(ptr + i, len - i, "</p") || buf_sw(ptr + i, len - i, "</h") || buf_sw(ptr + i, len - i, "<li") {
+                cx = x; cy = cy + 20
+            } else if buf_sw(ptr + i, len - i, "<hr") {
+                cx = x; cy = cy + 8; gfx.gfx_fill_rect(x, cy, w - 24, 1, 0x00B8D4E6); cy = cy + 12
+            }
+            in_tag = true
+        } else if ch == 62 { in_tag = false }
+        else if !in_tag {
+            if ch == 10 { if cx > x { cx = x; cy = cy + 19 } }
+            else if ch >= 32 && ch <= 126 {
+                cx = cx + gfx.gfx_draw_char(cx, cy, ch, 0x00182C3E)
+                if cx >= max_x { cx = x; cy = cy + 19 }
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn draw_win_chrome(id: int32, title: string, is_top: bool, mx: int32, my: int32) {
+    set x: int32 = win_x(id); set y: int32 = win_y(id); set w: int32 = win_w(id); set h: int32 = win_h(id)
+    gfx.gfx_glass_panel(x, y, w, h, is_top ? 0x000E4C82 : 0x00244662, is_top ? 198 : 155)
+    gfx.gfx_grad_v(x + 4, y + 3, w - 8, 32, is_top ? 0x0034C2FF : 0x00588AA8, is_top ? 0x000A64B8 : 0x00305A78)
+    gfx.gfx_alpha_rect(x + 4, y + 3, w - 8, 15, 0x00FFFFFF, 70)
+    gfx.gfx_draw_bold(x + 16, y + 11, title, 0x00FFFFFF)
+    set bx: int32 = x + w - 36; set by: int32 = y + 6
+    gfx.gfx_aero_button(bx, by, 28, 24, 0x00E43E3E, 0x00941616, "X", pt_in(mx, my, bx, by, 28, 24))
+}
+
+fn draw_firefox_window(is_top: bool, mx: int32, my: int32) {
+    set x: int32 = win_x(WIN_BROWSER); set y: int32 = win_y(WIN_BROWSER); set w: int32 = win_w(WIN_BROWSER); set h: int32 = win_h(WIN_BROWSER)
+    gfx.gfx_glass_panel(x, y, w, h, is_top ? 0x00105896 : 0x00244866, is_top ? 190 : 150)
+
+    // Orange Glossy Firefox Button + Smooth Curved Translucent Glass Tabs!
+    gfx.gfx_aero_button(x + 8, y + 6, 86, 28, 0x00FF8E1A, 0x00C84808, "Firefox", false)
+    set cur_t: uint8 = peek8(FF_CUR_TAB)
+    set tx: int32 = x + 102
+    set ti: uint8 = 0
+    while ti < 3 {
+        set ta: uint64 = ff_tab_addr(ti)
+        if peek8(ta) != 0 {
+            set act_t: bool = ti == cur_t
+            gfx.gfx_glass_tab(tx, y + 7, 152, 29, act_t, pt_in(mx, my, tx, y + 7, 152, 29))
+            gfx.gfx_circle_glossy(tx + 15, y + 21, 6, 0x00FF8E1A, 0x00C83808)
+            gfx.gfx_circle_glossy(tx + 16, y + 21, 3, 0x0048CCFF, 0x000A58B8)
+            set pid_t: uint8 = peek8(ta + 1)
+            set tlbl: string = pid_t == 0 ? "Ana Sayfa" : (pid_t == 1 ? "İndirilenler" : (pid_t == 2 ? "Ağ & İnternet" : (pid_t == 20 ? "Canlı Web" : "Sayfa")))
+            gfx.gfx_draw_text(tx + 28, y + 14, tlbl, act_t ? 0x000A2C46 : 0x00FFFFFF)
+            tx = tx + 158
+        }
+        ti = ti + 1
+    }
+    gfx.gfx_glass_tab(tx, y + 10, 30, 26, false, pt_in(mx, my, tx, y + 10, 30, 26))
+    gfx.gfx_draw_bold(tx + 10, y + 15, "+", 0x00FFFFFF)
+    gfx.gfx_aero_button(x + w - 36, y + 6, 28, 24, 0x00E43E3E, 0x00941616, "X", pt_in(mx, my, x + w - 36, y + 6, 28, 24))
+
+    // Frosted Glass Navigation & URL Bar (40px)
+    set tb_y: int32 = y + 42
+    gfx.gfx_grad_v(x + 4, y + 36, w - 8, 40, 0x00ECF8FF, 0x00C0E2F8)
+    gfx.gfx_aero_button(x + 10, tb_y, 52, 28, 0x0038A8F0, 0x001464A8, "Ev", pt_in(mx, my, x + 10, tb_y, 52, 28))
+
+    set ux: int32 = x + 68; set uw: int32 = w - 216
+    set ta_cur: uint64 = ff_tab_addr(cur_t); set ulen: uint64 = peek64(ta_cur + 4)
+    set foc: bool = peek8(FF_URL_FOC) != 0 && is_top
+    gfx.gfx_fill_rect(ux, tb_y, uw, 28, 0x00FFFFFF)
+    gfx.gfx_rect_outline(ux, tb_y, uw, 28, foc ? 0x00FF8014 : 0x006A9EC2)
+    set u_end: int32 = gfx.gfx_draw_buf(ux + 10, tb_y + 6, ta_cur + 16, ulen, 0x000A2840)
+    if foc { gfx.gfx_fill_rect(u_end + 1, tb_y + 5, 2, 18, 0x00FF7810) }
+
+    gfx.gfx_aero_button(ux + uw + 6, tb_y, 56, 28, 0x00FF8C1A, 0x00C84808, "Git", pt_in(mx, my, ux + uw + 6, tb_y, 56, 28))
+    gfx.gfx_aero_button(ux + uw + 68, tb_y, 70, 28, 0x0030C234, 0x00147E1E, "İndir", pt_in(mx, my, ux + uw + 68, tb_y, 70, 28))
+
+    // Bookmarks Bar (30px)
+    set bm_y: int32 = y + 76
+    gfx.gfx_fill_rect(x + 4, bm_y, w - 8, 30, 0x00F4FBFF)
+    gfx.gfx_fill_rect(x + 4, bm_y + 29, w - 8, 1, 0x009EC4DE)
+    gfx.gfx_aero_button(x + 10, bm_y + 3, 98, 24, 0x0046AEF0, 0x001C72B4, "Ana Sayfa", pt_in(mx, my, x + 10, bm_y + 3, 98, 24))
+    gfx.gfx_aero_button(x + 114, bm_y + 3, 124, 24, 0x00FF8E20, 0x00C04E0A, "info.cern.ch", pt_in(mx, my, x + 114, bm_y + 3, 124, 24))
+    gfx.gfx_aero_button(x + 244, bm_y + 3, 120, 24, 0x00FF8E20, 0x00C04E0A, "example.com", pt_in(mx, my, x + 244, bm_y + 3, 120, 24))
+    gfx.gfx_aero_button(x + 370, bm_y + 3, 108, 24, 0x0034C238, 0x00187E20, "İndirilenler", pt_in(mx, my, x + 370, bm_y + 3, 108, 24))
+    gfx.gfx_aero_button(x + 484, bm_y + 3, 102, 24, 0x0046AEF0, 0x001C72B4, "Ağ Durumu", pt_in(mx, my, x + 484, bm_y + 3, 102, 24))
+
+    // Clean Crisp Viewport
+    set vx: int32 = x + 6; set vy: int32 = y + 108; set vw: int32 = w - 12; set vh: int32 = h - 116
+    gfx.gfx_fill_rect(vx, vy, vw, vh, 0x00FCFEFF)
+    poke64(FF_LINK_CNT, 0)
+
+    set pid: uint8 = peek8(ta_cur + 1)
+    if pid == 0 {
+        gfx.gfx_grad_v(vx, vy, vw, 78, 0x00FFF3E6, 0x00FCFEFF)
+        gfx.gfx_circle_glossy(vx + 40, vy + 38, 24, 0x00FF9622, 0x00D03408)
+        gfx.gfx_circle_glossy(vx + 42, vy + 38, 13, 0x004AD0FF, 0x000A58B8)
+        gfx.gfx_draw_bold(vx + 80, vy + 18, "Firefox Aero — AERO-OS Yerli Web Tarayıcısı", 0x00C84808)
+        gfx.gfx_draw_text(vx + 80, vy + 42, "Intel PRO/1000 (E1000) TCP/IP + DNS + Canlı HTTP/1.0 Motoru", 0x00185080)
+
+        set ly: int32 = vy + 90
+        gfx.gfx_draw_bold(vx + 22, ly, "Canlı İnternet (HTTP) ve Yerel Sayfalar:", 0x000A2C46)
+        ly = ly + 28
+        ly = ff_draw_link(vx + 30, ly, "http://info.cern.ch/  —  Dünyanın İlk Web Sitesi (Canlı HTTP)", "http://info.cern.ch/")
+        ly = ff_draw_link(vx + 30, ly, "http://example.com/  —  Örnek Web Sayfası (Canlı HTTP)", "http://example.com/")
+        ly = ff_draw_link(vx + 30, ly, "file://index.html  —  RAMFS Yerel Web Sayfası", "file://index.html")
+        ly = ff_draw_link(vx + 30, ly, "about:downloads  —  İndirme Yöneticisi (RAMFS)", "about:downloads")
+        ly = ff_draw_link(vx + 30, ly, "about:network  —  Intel E1000 Ağ ve İnternet Durumu", "about:network")
+
+        gfx.gfx_fill_rect(vx + 20, ly + 14, vw - 40, 62, 0x00EEF9FF)
+        gfx.gfx_rect_outline(vx + 20, ly + 14, vw - 40, 62, 0x0088CCF4)
+        set onl: bool = net.net_is_online()
+        gfx.gfx_draw_bold(vx + 32, ly + 24, onl ? "Ağ Durumu: Intel E1000 BAĞLI — Canlı HTTP Siteleri Açılabilir!" : "Ağ Durumu: Çevrimdışı (Sağ alttaki 'Ağ'dan yenile veya E1000 aç)", onl ? 0x00107A24 : 0x00B84210)
+        gfx.gfx_draw_text(vx + 32, ly + 48, peek8(FF_DL_STATUS) == 1 ? "Son indirme: indirilen.html başarıyla RAMFS'e kaydedildi!" : "Not: Şu an düz HTTP desteklenir (HTTPS/TLS sonraki sürümde).", 0x001E384E)
+    } else if pid == 1 {
+        gfx.gfx_draw_bold(vx + 22, vy + 18, "İndirme Yöneticisi (RAMFS)", 0x00C84808)
+        gfx.gfx_fill_rect(vx + 22, vy + 40, vw - 44, 2, 0x00FFA448)
+        if peek8(FF_DL_STATUS) == 1 {
+            gfx.gfx_draw_text(vx + 22, vy + 58, "Tamamlandı: indirilen.html (", 0x00107A24)
+            set e1: int32 = gfx.gfx_draw_uint(vx + 22 + gfx.gfx_text_width("Tamamlandı: indirilen.html ("), vy + 58, peek64(FF_DL_BYTES) as uint64, 0x00107A24)
+            gfx.gfx_draw_text(e1, vy + 58, " bayt) — Dosya Gezgininde görebilirsin!", 0x00107A24)
+        } else {
+            gfx.gfx_draw_text(vx + 22, vy + 58, "Henüz indirme yok. Bir http:// sayfasını açıp yukarıdaki 'İndir' düğmesine bas!", 0x001E364A)
+        }
+        set _u: int32 = ff_draw_link(vx + 22, vy + 104, "< Ana Sayfaya Dön", "about:home")
+    } else if pid == 2 {
+        gfx.gfx_draw_bold(vx + 22, vy + 18, "Ağ ve İnternet Durumu (PCI Intel E1000)", 0x000B58A0)
+        gfx.gfx_fill_rect(vx + 22, vy + 40, vw - 44, 2, 0x0074C8FF)
+        gfx.gfx_draw_text(vx + 22, vy + 58, net.net_has_nic() ? "PCI Donanım : Intel 82540EM PRO/1000 (E1000) Algılandı" : "PCI Donanım : E1000 Bulunamadı", 0x00183044)
+        gfx.gfx_draw_text(vx + 22, vy + 84, "IP / Gateway : 10.0.2.15  /  10.0.2.2  (DNS: 10.0.2.3)", 0x00183044)
+        gfx.gfx_draw_bold(vx + 22, vy + 110, net.net_is_online() ? "Bağlantı : ÇEVRİMİÇİ (ARP & NAT Aktif)" : "Bağlantı : ÇEVRİMDIŞI", net.net_is_online() ? 0x00107A24 : 0x00C02818)
+        set _u2: int32 = ff_draw_link(vx + 22, vy + 154, "< Ana Sayfaya Dön", "about:home")
+    } else if pid == 10 {
+        set fidx: uint64 = peek64(ta_cur + 112)
+        if ramfs.fs_slot_used(fidx) { ff_render_html(vx + 18, vy + 14, vw - 30, vh - 22, ramfs.fs_slot_data_ptr(fidx), ramfs.fs_slot_data_len(fidx)) }
+    } else if pid == 20 {
+        ff_render_html(vx + 18, vy + 14, vw - 30, vh - 22, FF_HTTP_BODY, peek64(FF_HTTP_LEN))
+    } else {
+        gfx.gfx_draw_bold(vx + 22, vy + 24, "Sayfa Yüklenemedi (Ağ / DNS / HTTP Hatası)", 0x00C02020)
+        gfx.gfx_draw_text(vx + 22, vy + 54, "Sadece düz http:// adresleri desteklenir (ör: http://info.cern.ch/).", 0x00183044)
+        set _u4: int32 = ff_draw_link(vx + 22, vy + 94, "< Ana Sayfaya Dön", "about:home")
+    }
+}
+
+// ============================================================================
+// DOSYA GEZGİNİ, KOMUT İSTEMİ, MP3 ÇALAR & AERO STUDIO IDE
+// ============================================================================
+
+fn draw_explorer_window(is_top: bool, mx: int32, my: int32) {
+    draw_win_chrome(WIN_EXPLORER, "Dosya Gezgini — AERO RAMFS (.aex / .ar / .html / .mp3)", is_top, mx, my)
+    set x: int32 = win_x(WIN_EXPLORER); set y: int32 = win_y(WIN_EXPLORER); set w: int32 = win_w(WIN_EXPLORER); set h: int32 = win_h(WIN_EXPLORER)
+
+    gfx.gfx_grad_v(x + 4, y + 36, w - 8, 38, 0x00E6F6FF, 0x00BADFF4)
+    gfx.gfx_aero_button(x + 12, y + 41, 108, 28, 0x0034C434, 0x0016821E, "+ Yeni Not", pt_in(mx, my, x + 12, y + 41, 108, 28))
+    gfx.gfx_aero_button(x + 128, y + 41, 130, 28, 0x0032A8F4, 0x001264B4, "Aç / Çalıştır", pt_in(mx, my, x + 128, y + 41, 130, 28))
+    gfx.gfx_aero_button(x + 266, y + 41, 70, 28, 0x00E24646, 0x00961A1A, "Sil", pt_in(mx, my, x + 266, y + 41, 70, 28))
+
+    set lx: int32 = x + 8; set ly: int32 = y + 80; set lw: int32 = 246; set lh: int32 = h - 88
+    gfx.gfx_fill_rect(lx, ly, lw, lh, 0x00F8FCFF)
+    gfx.gfx_rect_outline(lx, ly, lw, lh, 0x0088B8D8)
+
+    set sel: uint64 = peek32(DT_EXP_SEL) as uint64
+    set ry: int32 = ly + 6; set i: uint64 = 0
+    while i < 32 && ry + 26 < ly + lh {
+        if ramfs.fs_slot_used(i) {
+            set is_s: bool = i == sel
+            if is_s { gfx.gfx_grad_v(lx + 3, ry, lw - 6, 26, 0x0048B8FF, 0x00187AD0) }
+            else if pt_in(mx, my, lx + 3, ry, lw - 6, 26) { gfx.gfx_fill_rect(lx + 3, ry, lw - 6, 26, 0x00DDF2FF) }
+            set k: uint8 = ramfs.fs_slot_kind(i)
+            set bc: uint32 = k == 4 ? 0x0016B828 : (k == 1 ? 0x001698D8 : (k == 2 ? 0x00FF7E18 : (k == 5 ? 0x00C838C8 : 0x00D89818)))
+            gfx.gfx_fill_rect(lx + 8, ry + 6, 14, 14, bc)
+            set _dn: int32 = gfx.gfx_draw_buf(lx + 30, ry + 5, ramfs.fs_slot_name_ptr(i), ramfs.fs_slot_name_len(i), is_s ? 0x00FFFFFF : 0x000A2840)
+            ry = ry + 28
+        }
+        i = i + 1
+    }
+
+    set rx: int32 = lx + lw + 8; set rw: int32 = w - lw - 24
+    gfx.gfx_fill_rect(rx, ly, rw, lh, 0x00FFFFFF)
+    gfx.gfx_rect_outline(rx, ly, rw, lh, 0x0088B8D8)
+    if ramfs.fs_slot_used(sel) {
+        gfx.gfx_fill_rect(rx + 1, ly + 1, rw - 2, 30, 0x00E8F6FF)
+        set _fn: int32 = gfx.gfx_draw_buf(rx + 12, ly + 8, ramfs.fs_slot_name_ptr(sel), ramfs.fs_slot_name_len(sel), 0x000A4478)
+        if ramfs.fs_slot_kind(sel) == 4 {
+            gfx.gfx_draw_bold(rx + 14, ly + 46, "AEX1 Native x86_64 Çalıştırılabilir Program", 0x00108024)
+            gfx.gfx_draw_text(rx + 14, ly + 74, "İkili boyut: ", 0x00183044)
+            set e2: int32 = gfx.gfx_draw_uint(rx + 14 + gfx.gfx_text_width("İkili boyut: "), ly + 74, ramfs.fs_slot_data_len(sel), 0x000B58A0)
+            gfx.gfx_draw_text(e2, ly + 74, " bayt gerçek makine kodu", 0x00183044)
+            gfx.gfx_draw_text(rx + 14, ly + 104, "Yukarıdaki 'Aç / Çalıştır' düğmesine tıklayarak çalıştır!", 0x00108024)
+        } else {
+            set dp: uint64 = ramfs.fs_slot_data_ptr(sel); set dl: uint64 = ramfs.fs_slot_data_len(sel)
+            set py: int32 = ly + 40; set pos: uint64 = 0
+            while pos < dl && py + 18 < ly + lh {
+                set le: uint64 = pos
+                while le < dl && peek8(dp + le) != 10 && (le - pos) < 56 { le = le + 1 }
+                set _l: int32 = gfx.gfx_draw_buf(rx + 12, py, dp + pos, le - pos, 0x001E3446)
+                py = py + 20; pos = le; if pos < dl && peek8(dp + pos) == 10 { pos = pos + 1 }
+            }
+        }
+    }
+}
+
+fn draw_terminal_window(is_top: bool, mx: int32, my: int32) {
+    draw_win_chrome(WIN_TERM, "Komut İstemi — AERO Çekirdek & Native .aex", is_top, mx, my)
+    set x: int32 = win_x(WIN_TERM); set y: int32 = win_y(WIN_TERM); set w: int32 = win_w(WIN_TERM); set h: int32 = win_h(WIN_TERM)
+    gfx.gfx_alpha_rect(x + 6, y + 36, w - 12, h - 42, 0x00051624, 236)
+    gfx.gfx_rect_outline(x + 6, y + 36, w - 12, h - 42, 0x002A84B8)
+
+    set max_v: int32 = (h - 92) / 20
+    set tot: uint64 = shell.term_line_count()
+    set st: uint64 = tot > (max_v as uint64) ? (tot - (max_v as uint64)) : 0
+    set ly: int32 = y + 46
+    while st < tot {
+        set _t: int32 = gfx.gfx_draw_buf(x + 16, ly, shell.term_line_ptr(st), shell.term_line_len(st), shell.term_line_color(st))
+        ly = ly + 20; st = st + 1
+    }
+    set iy: int32 = y + h - 38
+    gfx.gfx_fill_rect(x + 10, iy - 4, w - 20, 30, 0x000A263C)
+    gfx.gfx_rect_outline(x + 10, iy - 4, w - 20, 30, is_top ? 0x0048C8FF : 0x00245878)
+    gfx.gfx_draw_bold(x + 18, iy + 3, "aero> ", 0x0058FF88)
+    set il: uint64 = peek64(TERM_IN_LEN)
+    set end_x: int32 = gfx.gfx_draw_buf(x + 66, iy + 3, TERM_IN_BUF, il, 0x00FFFFFF)
+    if is_top { gfx.gfx_fill_rect(end_x + 2, iy + 2, 2, 18, 0x0078F0FF) }
+}
+
+fn draw_player_window(is_top: bool, mx: int32, my: int32) {
+    draw_win_chrome(WIN_PLAYER, "AERO MP3 / Müzik Çalar", is_top, mx, my)
+    set x: int32 = win_x(WIN_PLAYER); set y: int32 = win_y(WIN_PLAYER); set w: int32 = win_w(WIN_PLAYER)
+
+    gfx.gfx_alpha_rect(x + 12, y + 42, w - 24, 108, 0x00041C30, 224)
+    gfx.gfx_rect_outline(x + 12, y + 42, w - 24, 108, 0x0048C8FF)
+    set playing: bool = audio.audio_is_playing(); set trk: uint8 = audio.audio_track(); set stp: uint8 = audio.audio_step()
+    gfx.gfx_draw_bold(x + 22, y + 52, audio.audio_track_name(trk), 0x0078F8FF)
+    gfx.gfx_draw_text(x + 22, y + 74, playing ? "Çalınıyor (Donanım Hoparlör)..." : "Hazır — Çal düğmesine tıkla!", playing ? 0x0066FF88 : 0x00B8D8EA)
+
+    set b: int32 = 0
+    while b < 12 {
+        set bh: int32 = playing ? (((b * 17 + ((stp as int32) * 23) + ((trk as int32) * 11)) % 42) + 8) : 6
+        gfx.gfx_grad_v(x + 24 + b * 32, y + 142 - bh, 22, bh, 0x0068FF88, 0x001498F0)
+        b = b + 1
+    }
+
+    set cy: int32 = y + 160
+    gfx.gfx_aero_button(x + 14, cy, 56, 34, 0x0034A8EE, 0x001464A8, "|<", pt_in(mx, my, x + 14, cy, 56, 34))
+    gfx.gfx_aero_button(x + 78, cy, 152, 34, playing ? 0x00E89220 : 0x0030CC2E, playing ? 0x00A45208 : 0x00148418, playing ? "Duraklat" : "Çal (Play)", pt_in(mx, my, x + 78, cy, 152, 34))
+    gfx.gfx_aero_button(x + 238, cy, 82, 34, 0x00D84242, 0x00921818, "Dur", pt_in(mx, my, x + 238, cy, 82, 34))
+    gfx.gfx_aero_button(x + 328, cy, 56, 34, 0x0034A8EE, 0x001464A8, ">|", pt_in(mx, my, x + 328, cy, 56, 34))
+
+    set py: int32 = y + 206; set ti: uint8 = 0
+    while ti < 3 {
+        set is_c: bool = ti == trk
+        gfx.gfx_fill_rect(x + 14, py, w - 28, 28, is_c ? 0x001878B8 : 0x000A2842)
+        gfx.gfx_draw_text(x + 24, py + 6, audio.audio_track_name(ti), is_c ? 0x00FFFFFF : 0x00B8DCF0)
+        py = py + 32; ti = ti + 1
+    }
+}
+
+fn draw_studio_window(is_top: bool, mx: int32, my: int32) {
+    draw_win_chrome(WIN_STUDIO, "AERO Studio IDE — AERO Yaz & Native x86_64 Derle", is_top, mx, my)
+    set x: int32 = win_x(WIN_STUDIO); set y: int32 = win_y(WIN_STUDIO); set w: int32 = win_w(WIN_STUDIO); set h: int32 = win_h(WIN_STUDIO)
+
+    gfx.gfx_grad_v(x + 4, y + 36, w - 8, 38, 0x00E6F6FF, 0x00BADFF4)
+    gfx.gfx_aero_button(x + 12, y + 41, 130, 28, 0x0030A2EE, 0x001460A8, "Kaydet (kod.ar)", pt_in(mx, my, x + 12, y + 41, 130, 28))
+    gfx.gfx_aero_button(x + 150, y + 41, 128, 28, 0x002EC830, 0x00148018, "Derle (.aex)", pt_in(mx, my, x + 150, y + 41, 128, 28))
+    gfx.gfx_aero_button(x + 286, y + 41, 146, 28, 0x00FF8E1A, 0x00C24A08, "Çalıştır (.aex)", pt_in(mx, my, x + 286, y + 41, 146, 28))
+
+    set ex: int32 = x + 10; set ey: int32 = y + 80; set ew: int32 = w - 20; set eh: int32 = h - 118
+    gfx.gfx_alpha_rect(ex, ey, ew, eh, 0x00061626, 238)
+    gfx.gfx_rect_outline(ex, ey, ew, eh, is_top ? 0x0048C8FF : 0x002A6488)
+
+    set len: uint64 = peek64(IDE_LEN)
+    set pos: uint64 = 0; set lnum: uint64 = 1; set ly: int32 = ey + 10
+    set cur_x: int32 = ex + 42; set cur_y: int32 = ly
+    while pos <= len && ly + 20 < ey + eh {
+        set _ln: int32 = gfx.gfx_draw_uint(ex + 12, ly, lnum, 0x005288A8)
+        set le: uint64 = pos
+        while le < len && peek8(IDE_BUF + le) != 10 { le = le + 1 }
+        cur_x = gfx.gfx_draw_buf(ex + 42, ly, IDE_BUF + pos, le - pos, 0x00E8FAFF)
+        cur_y = ly
+        ly = ly + 21; lnum = lnum + 1
+        if le >= len { break }
+        pos = le + 1
+    }
+    if is_top { gfx.gfx_fill_rect(cur_x + 2, cur_y, 2, 17, 0x0066FF88) }
+
+    set sy: int32 = y + h - 32
+    gfx.gfx_fill_rect(x + 10, sy, w - 20, 24, 0x000A2840)
+    set st: uint8 = peek8(IDE_STATUS)
+    if st == 2 {
+        gfx.gfx_draw_text(x + 18, sy + 4, "Derlendi: kod.aex (", 0x0066FF88)
+        set e3: int32 = gfx.gfx_draw_uint(x + 18 + gfx.gfx_text_width("Derlendi: kod.aex ("), sy + 4, peek64(IDE_LAST_SZ), 0x00FFFFFF)
+        gfx.gfx_draw_text(e3, sy + 4, " bayt gerçek x86_64 makine kodu!)", 0x0066FF88)
+    } else if st == 1 { gfx.gfx_draw_text(x + 18, sy + 4, "Kaydedildi: kod.ar RAMFS'e yazıldı.", 0x0078E8FF) }
+    else if st == 3 { gfx.gfx_draw_text(x + 18, sy + 4, "Native kod.aex doğrudan CPU üzerinde çalıştırıldı!", 0x00FFE866) }
+    else { gfx.gfx_draw_text(x + 18, sy + 4, "AERO kodunu yaz -> 'Derle (.aex)' -> gerçek x86_64 ikilisi üret!", 0x00B8DCF0) }
+}
+
+// ============================================================================
+// SMOOTH HD DESKTOP ICONS, TASKBAR, START MENU & WI-FI TRAY
+// ============================================================================
+
+fn draw_icon(x: int32, y: int32, kind: int32, l1: string, l2: string, hov: bool) {
+    if hov { gfx.gfx_glass_panel(x - 6, y - 4, 102, 86, 0x0030B8FF, 100) }
+    if kind == 0 {
+        gfx.gfx_circle_glossy(x + 45, y + 24, 22, 0x00FF9622, 0x00CC3408)
+        gfx.gfx_circle_glossy(x + 47, y + 24, 12, 0x004AD0FF, 0x000A58B8)
+    } else if kind == 1 {
+        gfx.gfx_fill_rect(x + 22, y + 8, 20, 7, 0x00F4C838)
+        gfx.gfx_grad_v(x + 20, y + 14, 50, 32, 0x00FFE468, 0x00D89818)
+        gfx.gfx_rect_outline(x + 20, y + 14, 50, 32, 0x008A5A08)
+        gfx.gfx_alpha_rect(x + 21, y + 15, 48, 12, 0x00FFFFFF, 90)
+    } else if kind == 2 {
+        gfx.gfx_glass_panel(x + 20, y + 10, 50, 36, 0x00082032, 230)
+        gfx.gfx_draw_bold(x + 30, y + 20, ">_", 0x0066FF88)
+    } else if kind == 3 {
+        gfx.gfx_circle_glossy(x + 45, y + 24, 22, 0x0048F078, 0x000E7C98)
+        gfx.gfx_draw_bold(x + 31, y + 16, "MP3", 0x00FFFFFF)
+    } else {
+        gfx.gfx_glass_panel(x + 20, y + 8, 50, 38, 0x001058A8, 230)
+        gfx.gfx_draw_bold(x + 28, y + 19, ".AR", 0x0080FF98)
+    }
+    // Soft translucent dark glass pill behind icon text so it is 100% readable on bright sky/sun!
+    gfx.gfx_alpha_rect(x - 2, y + 50, 94, 32, 0x00061A2C, 125)
+    set w1: int32 = gfx.gfx_text_width(l1)
+    gfx.gfx_draw_text(x + 45 - w1 / 2, y + 50, l1, 0x00FFFFFF)
+    set w2: int32 = gfx.gfx_text_width(l2)
+    gfx.gfx_draw_text(x + 45 - w2 / 2, y + 66, l2, 0x00D8F6FF)
+}
+
+fn draw_taskbar_and_popups(mx: int32, my: int32) {
+    set sw: int32 = gfx.gfx_w(); set sh: int32 = gfx.gfx_h(); set ty: int32 = sh - 46
+    gfx.gfx_alpha_rect(0, ty, sw, 46, 0x00082C4A, 205)
+    gfx.gfx_alpha_rect(0, ty, sw, 20, 0x00FFFFFF, 42)
+    gfx.gfx_fill_rect(0, ty, sw, 1, 0x00B8F0FF)
+
+    // Glossy Green AERO Start Button
+    gfx.gfx_aero_button(10, ty + 6, 94, 34, 0x0038D828, 0x00148418, "AERO", pt_in(mx, my, 10, ty + 6, 94, 34))
+
+    set bx: int32 = 114; set act: int32 = active_win()
+    if win_open(0) { gfx.gfx_aero_button(bx, ty + 7, 106, 32, act == 0 ? 0x00FF8E20 : 0x00246496, act == 0 ? 0x00C24808 : 0x00123C5E, "Firefox", pt_in(mx, my, bx, ty + 7, 106, 32)); bx = bx + 112 }
+    if win_open(1) { gfx.gfx_aero_button(bx, ty + 7, 118, 32, act == 1 ? 0x0034B8FF : 0x00246496, act == 1 ? 0x001470B8 : 0x00123C5E, "Dosya Gezgini", pt_in(mx, my, bx, ty + 7, 118, 32)); bx = bx + 124 }
+    if win_open(2) { gfx.gfx_aero_button(bx, ty + 7, 116, 32, act == 2 ? 0x0034B8FF : 0x00246496, act == 2 ? 0x001470B8 : 0x00123C5E, "Komut İstemi", pt_in(mx, my, bx, ty + 7, 116, 32)); bx = bx + 122 }
+    if win_open(3) { gfx.gfx_aero_button(bx, ty + 7, 94, 32, act == 3 ? 0x0030CC40 : 0x00246496, act == 3 ? 0x00147C24 : 0x00123C5E, "MP3 Çalar", pt_in(mx, my, bx, ty + 7, 94, 32)); bx = bx + 100 }
+    if win_open(4) { gfx.gfx_aero_button(bx, ty + 7, 108, 32, act == 4 ? 0x0034B8FF : 0x00246496, act == 4 ? 0x001470B8 : 0x00123C5E, "AERO Studio", pt_in(mx, my, bx, ty + 7, 108, 32)) }
+
+    // Right System Tray: [Arka Plan] [Ağ] [TR/US] [RAM]
+    set bg_x: int32 = sw - 348
+    gfx.gfx_aero_button(bg_x, ty + 8, 82, 30, 0x0028A8D8, 0x00145C88, "Arka Plan", pt_in(mx, my, bg_x, ty + 8, 82, 30))
+    set wf_x: int32 = sw - 260
+    set onl: bool = net.net_is_online()
+    gfx.gfx_aero_button(wf_x, ty + 8, 56, 30, onl ? 0x0028C438 : 0x00487898, onl ? 0x00127C1E : 0x00244860, "Ağ", pt_in(mx, my, wf_x, ty + 8, 56, 30))
+    set km_x: int32 = sw - 198
+    gfx.gfx_aero_button(km_x, ty + 8, 42, 30, 0x002692D4, 0x00125288, input.input_get_keymap() == 0 ? "TR" : "US", pt_in(mx, my, km_x, ty + 8, 42, 30))
+
+    set rx: int32 = sw - 150
+    gfx.gfx_glass_panel(rx, ty + 8, 140, 30, 0x000A3C22, 205)
+    gfx.gfx_draw_text(rx + 10, ty + 15, "RAM ", 0x0090FFA0)
+    set p1: int32 = gfx.gfx_draw_uint(rx + 10 + gfx.gfx_text_width("RAM "), ty + 15, memory.mem_os_used_kb() / 1024, 0x00FFFFFF)
+    gfx.gfx_draw_text(p1, ty + 15, "/", 0x0090FFA0)
+    set p2: int32 = gfx.gfx_draw_uint(p1 + 8, ty + 15, memory.mem_system_total_mb(), 0x00FFFFFF)
+    gfx.gfx_draw_text(p2 + 2, ty + 15, "MB", 0x0090FFA0)
+
+    // Network Tray Popup
+    if peek8(DT_WIFI_OPEN) != 0 {
+        set wx: int32 = sw - 340; set wy: int32 = ty - 252
+        gfx.gfx_glass_panel(wx, wy, 328, 244, 0x00082B46, 230)
+        gfx.gfx_grad_v(wx + 3, wy + 3, 322, 34, 0x0024B0F8, 0x000E5C9E)
+        gfx.gfx_draw_bold(wx + 16, wy + 12, "Ağ & İnternet Yöneticisi (E1000)", 0x00FFFFFF)
+        gfx.gfx_draw_text(wx + 16, wy + 48, net.net_has_nic() ? "Kart : Intel 82540EM PRO/1000" : "Kart : E1000 Bulunamadı", 0x00E4FAFF)
+        gfx.gfx_draw_bold(wx + 16, wy + 74, onl ? "Durum : BAĞLI (Canlı HTTP Hazır)" : "Durum : Çevrimdışı", onl ? 0x0066FF88 : 0x00FF8888)
+        gfx.gfx_draw_text(wx + 16, wy + 100, "IP / Gateway : 10.0.2.15 / 10.0.2.2", 0x00E4FAFF)
+        gfx.gfx_draw_text(wx + 16, wy + 126, "MAC : ", 0x00A8E4FF)
+        set mxp: int32 = wx + 16 + gfx.gfx_text_width("MAC : ")
+        set mi: uint64 = 0
+        while mi < 6 {
+            mxp = gfx.gfx_draw_hex_byte(mxp, wy + 126, net.net_mac_byte(mi), 0x00FFFFFF)
+            if mi < 5 { mxp = mxp + gfx.gfx_draw_char(mxp, wy + 126, 58, 0x0088C8E8) }
+            mi = mi + 1
+        }
+        gfx.gfx_draw_text(wx + 16, wy + 154, "Host bilgisayarın Wi-Fi interneti", 0x00B8DCF0)
+        gfx.gfx_draw_text(wx + 16, wy + 174, "VirtualBox E1000 NAT ile paylaşılır.", 0x00B8DCF0)
+        gfx.gfx_aero_button(wx + 16, wy + 200, 296, 32, 0x0030C830, 0x00148018, "Bağlan / ARP Yenile", pt_in(mx, my, wx + 16, wy + 200, 296, 32))
+    }
+
+    // Start Menu Popup
+    if peek8(DT_START_OPEN) != 0 {
+        set sx: int32 = 10; set sy: int32 = ty - 392
+        gfx.gfx_glass_panel(sx, sy, 290, 384, 0x00082B46, 226)
+        gfx.gfx_grad_v(sx + 3, sy + 3, 284, 72, 0x0024A8F0, 0x000E5C9E)
+        mascot.mascot_draw(sx + 12, sy + 10, true) // Crisp 44x56 buddy avatar!
+        set _u: int32 = gfx.gfx_draw_buf(sx + 66, sy + 18, wizard.prof_uname_ptr(), wizard.prof_uname_len(), 0x00FFFFFF)
+        gfx.gfx_draw_text(sx + 66, sy + 40, "AERO-OS v0.4 HD", 0x00A8FF98)
+
+        gfx.gfx_aero_button(sx + 16, sy + 86, 258, 34, 0x00FF8E20, 0x00C24808, "Firefox Aero Tarayıcı", pt_in(mx, my, sx + 16, sy + 86, 258, 34))
+        gfx.gfx_aero_button(sx + 16, sy + 126, 258, 34, 0x00E4A828, 0x00A46C10, "Dosya Gezgini", pt_in(mx, my, sx + 16, sy + 126, 258, 34))
+        gfx.gfx_aero_button(sx + 16, sy + 166, 258, 34, 0x00208060, 0x00104E38, "Komut İstemi (AERO)", pt_in(mx, my, sx + 16, sy + 166, 258, 34))
+        gfx.gfx_aero_button(sx + 16, sy + 206, 258, 34, 0x0024B868, 0x00107040, "MP3 / Müzik Çalar", pt_in(mx, my, sx + 16, sy + 206, 258, 34))
+        gfx.gfx_aero_button(sx + 16, sy + 246, 258, 34, 0x002E9CE4, 0x00145CA0, "AERO Studio IDE (.aex)", pt_in(mx, my, sx + 16, sy + 246, 258, 34))
+
+        gfx.gfx_fill_rect(sx + 16, sy + 290, 258, 1, 0x0058A8D8)
+        if wizard.prof_has_pass() {
+            gfx.gfx_aero_button(sx + 16, sy + 298, 258, 30, 0x003088C8, 0x00184C84, "Ekranı Kilitle", pt_in(mx, my, sx + 16, sy + 298, 258, 30))
+        }
+        gfx.gfx_aero_button(sx + 16, sy + 338, 126, 34, 0x00D88424, 0x00964E10, "Yeniden Başlat", pt_in(mx, my, sx + 16, sy + 338, 126, 34))
+        gfx.gfx_aero_button(sx + 148, sy + 338, 126, 34, 0x00D83838, 0x00901818, "Kapat", pt_in(mx, my, sx + 148, sy + 338, 126, 34))
+    }
+}
+
+fn render_desktop(mx: int32, my: int32) {
+    gfx.gfx_restore_wallpaper()
+
+    draw_icon(24, 22, 0, "Firefox", "Aero", pt_in(mx, my, 18, 18, 102, 86))
+    draw_icon(24, 118, 1, "Dosya", "Gezgini", pt_in(mx, my, 18, 114, 102, 86))
+    draw_icon(24, 214, 2, "Komut", "İstemi", pt_in(mx, my, 18, 210, 102, 86))
+    draw_icon(24, 310, 3, "MP3", "Çalar", pt_in(mx, my, 18, 306, 102, 86))
+    draw_icon(24, 406, 4, "AERO", "Studio", pt_in(mx, my, 18, 402, 102, 86))
+
+    set act: int32 = active_win()
+    set id: int32 = 0
+    while id < 5 {
+        if win_open(id) && id != act {
+            if id == 0 { draw_firefox_window(false, mx, my) }
+            else if id == 1 { draw_explorer_window(false, mx, my) }
+            else if id == 2 { draw_terminal_window(false, mx, my) }
+            else if id == 3 { draw_player_window(false, mx, my) }
+            else { draw_studio_window(false, mx, my) }
+        }
+        id = id + 1
+    }
+    if act >= 0 && win_open(act) {
+        if act == 0 { draw_firefox_window(true, mx, my) }
+        else if act == 1 { draw_explorer_window(true, mx, my) }
+        else if act == 2 { draw_terminal_window(true, mx, my) }
+        else if act == 3 { draw_player_window(true, mx, my) }
+        else { draw_studio_window(true, mx, my) }
+    }
+
+    draw_taskbar_and_popups(mx, my)
+    gfx.gfx_draw_cursor(mx, my)
+    gfx.gfx_present()
+}
+
+// ============================================================================
+// CLICK & KEYBOARD HANDLERS
+// ============================================================================
+
+fn handle_firefox_click(mx: int32, my: int32) {
+    set x: int32 = win_x(WIN_BROWSER); set y: int32 = win_y(WIN_BROWSER); set w: int32 = win_w(WIN_BROWSER)
+    set tx: int32 = x + 102; set ti: uint8 = 0
+    while ti < 3 {
+        if peek8(ff_tab_addr(ti)) != 0 {
+            if pt_in(mx, my, tx, y + 7, 152, 29) { poke8(FF_CUR_TAB, ti); poke8(FF_URL_FOC, 0); return }
+            tx = tx + 158
+        }
+        ti = ti + 1
+    }
+    if pt_in(mx, my, tx, y + 10, 30, 26) {
+        set nt: uint8 = 0
+        while nt < 3 { if peek8(ff_tab_addr(nt)) == 0 { ff_init_tab(nt, "about:home", 0); poke8(FF_CUR_TAB, nt); return }; nt = nt + 1 }
+        return
+    }
+    set tb_y: int32 = y + 42; set bm_y: int32 = y + 76
+    set ux: int32 = x + 68; set uw: int32 = w - 216
+    if pt_in(mx, my, x + 10, tb_y, 52, 28) { ff_navigate_buf("about:home" as uint64, 10); return }
+    if pt_in(mx, my, ux, tb_y, uw, 28) { poke8(FF_URL_FOC, 1); return }
+    if pt_in(mx, my, ux + uw + 6, tb_y, 56, 28) { set ta: uint64 = ff_tab_addr(peek8(FF_CUR_TAB)); ff_navigate_buf(ta + 16, peek64(ta + 4)); return }
+    if pt_in(mx, my, ux + uw + 68, tb_y, 70, 28) { ff_download_current(); return }
+
+    if pt_in(mx, my, x + 10, bm_y + 3, 98, 24)  { ff_navigate_buf("about:home" as uint64, 10); return }
+    if pt_in(mx, my, x + 114, bm_y + 3, 124, 24) { ff_navigate_buf("http://info.cern.ch/" as uint64, 20); return }
+    if pt_in(mx, my, x + 244, bm_y + 3, 120, 24) { ff_navigate_buf("http://example.com/" as uint64, 19); return }
+    if pt_in(mx, my, x + 370, bm_y + 3, 108, 24) { ff_navigate_buf("about:downloads" as uint64, 15); return }
+    if pt_in(mx, my, x + 484, bm_y + 3, 102, 24) { ff_navigate_buf("about:network" as uint64, 13); return }
+    poke8(FF_URL_FOC, 0)
+
+    set lc: uint64 = peek64(FF_LINK_CNT); set i: uint64 = 0
+    while i < lc {
+        set s: uint64 = FF_LINKS_BASE + i * 48
+        if pt_in(mx, my, peek32(s) as int32, peek32(s + 4) as int32, peek32(s + 8) as int32, peek32(s + 12) as int32) {
+            ff_navigate_buf(s + 17, peek8(s + 16) as uint64); return
+        }
+        i = i + 1
+    }
+}
+
+fn handle_explorer_click(mx: int32, my: int32) {
+    set x: int32 = win_x(WIN_EXPLORER); set y: int32 = win_y(WIN_EXPLORER); set h: int32 = win_h(WIN_EXPLORER)
+    if pt_in(mx, my, x + 12, y + 41, 108, 28) {
+        set n: uint32 = peek32(DT_NEW_CNT) + 1; poke32(DT_NEW_CNT, n)
+        set nb: uint64 = 0x101B00
+        poke8(nb, 110); poke8(nb + 1, 111); poke8(nb + 2, 116); poke8(nb + 3, (48 + (n % 10)) as byte)
+        poke8(nb + 4, 46); poke8(nb + 5, 116); poke8(nb + 6, 120); poke8(nb + 7, 116)
+        set body: string = "AERO-OS v0.4 HD yeni not dosyası!"
+        set _o: bool = ramfs.fs_write_buf(nb, 8, body as uint64, memory.kstrlen(body))
+        return
+    }
+    if pt_in(mx, my, x + 128, y + 41, 130, 28) {
+        set sel: uint64 = peek32(DT_EXP_SEL) as uint64
+        if ramfs.fs_slot_used(sel) {
+            set k: uint8 = ramfs.fs_slot_kind(sel)
+            if k == 4 { open_app(WIN_TERM); shell.shell_exec_aex_idx(sel) }
+            else if k == 1 {
+                set dl: uint64 = ramfs.fs_slot_data_len(sel)
+                memory.kmemcpy(IDE_BUF, ramfs.fs_slot_data_ptr(sel), dl)
+                poke64(IDE_LEN, dl); poke8(IDE_STATUS, 0); open_app(WIN_STUDIO)
+            } else if k == 2 {
+                set ta: uint64 = ff_tab_addr(peek8(FF_CUR_TAB))
+                poke8(ta + 1, 10); poke64(ta + 112, sel); open_app(WIN_BROWSER)
+            } else if k == 5 { open_app(WIN_PLAYER); audio.audio_play() }
+        }
+        return
+    }
+    if pt_in(mx, my, x + 266, y + 41, 70, 28) { set _d: bool = ramfs.fs_delete_idx(peek32(DT_EXP_SEL) as uint64); return }
+
+    set lx: int32 = x + 8; set ly: int32 = y + 80; set lh: int32 = h - 88; set ry: int32 = ly + 6; set i: uint64 = 0
+    while i < 32 && ry + 26 < ly + lh {
+        if ramfs.fs_slot_used(i) {
+            if pt_in(mx, my, lx + 3, ry, 240, 26) { poke32(DT_EXP_SEL, i as uint32); return }
+            ry = ry + 28
+        }
+        i = i + 1
+    }
+}
+
+fn handle_player_click(mx: int32, my: int32) {
+    set x: int32 = win_x(WIN_PLAYER); set y: int32 = win_y(WIN_PLAYER); set w: int32 = win_w(WIN_PLAYER)
+    set cy: int32 = y + 160
+    if pt_in(mx, my, x + 14, cy, 56, 34)  { audio.audio_prev(); return }
+    if pt_in(mx, my, x + 78, cy, 152, 34) { if audio.audio_is_playing() { audio.audio_pause() } else { audio.audio_play() }; return }
+    if pt_in(mx, my, x + 238, cy, 82, 34) { audio.audio_stop(); return }
+    if pt_in(mx, my, x + 328, cy, 56, 34) { audio.audio_next(); return }
+    set py: int32 = y + 206; set ti: uint8 = 0
+    while ti < 3 {
+        if pt_in(mx, my, x + 14, py, w - 28, 28) { audio.audio_select_track(ti); audio.audio_play(); return }
+        py = py + 32; ti = ti + 1
+    }
+}
+
+fn handle_studio_click(mx: int32, my: int32) {
+    set x: int32 = win_x(WIN_STUDIO); set y: int32 = win_y(WIN_STUDIO)
+    set sn: string = "kod.ar"; set en: string = "kod.aex"
+    if pt_in(mx, my, x + 12, y + 41, 130, 28) {
+        set _s: bool = ramfs.fs_write_buf(sn as uint64, memory.kstrlen(sn), IDE_BUF, peek64(IDE_LEN))
+        poke8(IDE_STATUS, 1); return
+    }
+    if pt_in(mx, my, x + 150, y + 41, 128, 28) {
+        set _s2: bool = ramfs.fs_write_buf(sn as uint64, memory.kstrlen(sn), IDE_BUF, peek64(IDE_LEN))
+        set sz: uint64 = aeroc.aeroc_compile_to_ramfs(IDE_BUF, peek64(IDE_LEN), en as uint64, memory.kstrlen(en))
+        poke64(IDE_LAST_SZ, sz); poke8(IDE_STATUS, 2); return
+    }
+    if pt_in(mx, my, x + 286, y + 41, 146, 28) {
+        set _s3: bool = ramfs.fs_write_buf(sn as uint64, memory.kstrlen(sn), IDE_BUF, peek64(IDE_LEN))
+        set sz2: uint64 = aeroc.aeroc_compile_to_ramfs(IDE_BUF, peek64(IDE_LEN), en as uint64, memory.kstrlen(en))
+        poke64(IDE_LAST_SZ, sz2); poke8(IDE_STATUS, 3)
+        set idx: int64 = ramfs.fs_find_lit("kod.aex")
+        if idx >= 0 { open_app(WIN_TERM); shell.shell_exec_aex_idx(idx as uint64) }
+    }
+}
+
+fn handle_desktop_click(mx: int32, my: int32) {
+    set sw: int32 = gfx.gfx_w(); set sh: int32 = gfx.gfx_h(); set ty: int32 = sh - 46
+
+    if peek8(DT_WIFI_OPEN) != 0 {
+        set wx: int32 = sw - 340; set wy: int32 = ty - 252
+        if pt_in(mx, my, wx, wy, 328, 244) {
+            if pt_in(mx, my, wx + 16, wy + 200, 296, 32) { set _p: bool = net.net_probe_gateway() }
+            return
+        }
+        poke8(DT_WIFI_OPEN, 0)
+    }
+
+    if peek8(DT_START_OPEN) != 0 {
+        set sx: int32 = 10; set sy: int32 = ty - 392
+        if pt_in(mx, my, sx, sy, 290, 384) {
+            if pt_in(mx, my, sx + 16, sy + 86, 258, 34)  { open_app(WIN_BROWSER); return }
+            if pt_in(mx, my, sx + 16, sy + 126, 258, 34) { open_app(WIN_EXPLORER); return }
+            if pt_in(mx, my, sx + 16, sy + 166, 258, 34) { open_app(WIN_TERM); return }
+            if pt_in(mx, my, sx + 16, sy + 206, 258, 34) { open_app(WIN_PLAYER); return }
+            if pt_in(mx, my, sx + 16, sy + 246, 258, 34) { open_app(WIN_STUDIO); return }
+            if wizard.prof_has_pass() && pt_in(mx, my, sx + 16, sy + 298, 258, 30) {
+                poke8(DT_START_OPEN, 0); wizard.wizard_lock_screen(); return
+            }
+            if pt_in(mx, my, sx + 16, sy + 338, 126, 34) { cpu.reboot(); return }
+            if pt_in(mx, my, sx + 148, sy + 338, 126, 34) {
+                audio.audio_stop(); gfx.gfx_fill_rect(0, 0, sw, sh, 0x00041220)
+                gfx.gfx_draw_bold((sw - 180) / 2, sh / 2 - 10, "AERO-OS Güvenle Kapatıldı", 0x0088E8FF)
+                gfx.gfx_present(); cpu.cli(); while true { cpu.hlt() }
+            }
+            return
+        }
+        poke8(DT_START_OPEN, 0)
+    }
+
+    if my >= ty {
+        if pt_in(mx, my, 10, ty + 6, 94, 34) { poke8(DT_START_OPEN, peek8(DT_START_OPEN) == 0 ? 1 : 0); poke8(DT_WIFI_OPEN, 0); return }
+        if pt_in(mx, my, sw - 348, ty + 8, 82, 30) { set _w: bool = gfx.gfx_next_wallpaper(); return }
+        if pt_in(mx, my, sw - 260, ty + 8, 56, 30) { poke8(DT_WIFI_OPEN, peek8(DT_WIFI_OPEN) == 0 ? 1 : 0); poke8(DT_START_OPEN, 0); return }
+        if pt_in(mx, my, sw - 198, ty + 8, 42, 30) { input.input_toggle_keymap(); return }
+        set bx: int32 = 114
+        if win_open(0) { if pt_in(mx, my, bx, ty + 7, 106, 32) { open_app(0); return }; bx = bx + 112 }
+        if win_open(1) { if pt_in(mx, my, bx, ty + 7, 118, 32) { open_app(1); return }; bx = bx + 124 }
+        if win_open(2) { if pt_in(mx, my, bx, ty + 7, 116, 32) { open_app(2); return }; bx = bx + 122 }
+        if win_open(3) { if pt_in(mx, my, bx, ty + 7, 94, 32) { open_app(3); return }; bx = bx + 100 }
+        if win_open(4) { if pt_in(mx, my, bx, ty + 7, 108, 32) { open_app(4); return } }
+        return
+    }
+
+    set act: int32 = active_win()
+    set pass: int32 = 0
+    while pass < 2 {
+        set wid: int32 = 4
+        while wid >= 0 {
+            if ((pass == 0 && wid == act) || (pass == 1 && wid != act)) && win_open(wid) {
+                set wx: int32 = win_x(wid); set wy: int32 = win_y(wid); set ww: int32 = win_w(wid); set wh: int32 = win_h(wid)
+                if pt_in(mx, my, wx, wy, ww, wh) {
+                    poke32(DT_ACTIVE, wid as uint32)
+                    if pt_in(mx, my, wx + ww - 36, wy + 6, 28, 24) {
+                        win_set_open(wid, false); if wid == WIN_PLAYER { audio.audio_stop() }; return
+                    }
+                    if wid == WIN_BROWSER {
+                        if my < wy + 34 && mx > wx + ww - 110 {
+                            poke8(DT_DRAG_WIN, wid as uint8); poke32(DT_DRAG_OX, (mx - wx) as uint32); poke32(DT_DRAG_OY, (my - wy) as uint32); return
+                        }
+                        handle_firefox_click(mx, my); return
+                    }
+                    if my < wy + 34 {
+                        poke8(DT_DRAG_WIN, wid as uint8); poke32(DT_DRAG_OX, (mx - wx) as uint32); poke32(DT_DRAG_OY, (my - wy) as uint32); return
+                    }
+                    if wid == WIN_EXPLORER { handle_explorer_click(mx, my) }
+                    else if wid == WIN_PLAYER { handle_player_click(mx, my) }
+                    else if wid == WIN_STUDIO { handle_studio_click(mx, my) }
+                    return
+                }
+            }
+            wid = wid - 1
+        }
+        pass = pass + 1
+    }
+
+    if pt_in(mx, my, 18, 18, 102, 86)  { open_app(WIN_BROWSER); return }
+    if pt_in(mx, my, 18, 114, 102, 86) { open_app(WIN_EXPLORER); return }
+    if pt_in(mx, my, 18, 210, 102, 86) { open_app(WIN_TERM); return }
+    if pt_in(mx, my, 18, 306, 102, 86) { open_app(WIN_PLAYER); return }
+    if pt_in(mx, my, 18, 402, 102, 86) { open_app(WIN_STUDIO); return }
+}
+
+fn handle_desktop_key(key: byte) {
+    if key == 210 { open_app(WIN_BROWSER); return }
+    if key == 211 { open_app(WIN_EXPLORER); return }
+    if key == 212 { open_app(WIN_TERM); return }
+    if key == 213 { poke8(DT_START_OPEN, peek8(DT_START_OPEN) == 0 ? 1 : 0); return }
+
+    set act: int32 = active_win()
+    if act == WIN_TERM {
+        if key == 10 { set il: uint64 = peek64(TERM_IN_LEN); poke8(TERM_IN_BUF + il, 0); shell.shell_exec(TERM_IN_BUF, il); poke64(TERM_IN_LEN, 0) }
+        else if key == 8 { set il2: uint64 = peek64(TERM_IN_LEN); if il2 > 0 { poke64(TERM_IN_LEN, il2 - 1) } }
+        else if key >= 32 && key <= 139 { set il3: uint64 = peek64(TERM_IN_LEN); if il3 < 72 { poke8(TERM_IN_BUF + il3, key); poke64(TERM_IN_LEN, il3 + 1) } }
+    } else if act == WIN_STUDIO {
+        if key == 8 { set l: uint64 = peek64(IDE_LEN); if l > 0 { poke64(IDE_LEN, l - 1) } }
+        else if key == 10 || (key >= 32 && key <= 139) { set l2: uint64 = peek64(IDE_LEN); if l2 < 2000 { poke8(IDE_BUF + l2, key); poke64(IDE_LEN, l2 + 1); poke8(IDE_STATUS, 0) } }
+    } else if act == WIN_BROWSER && peek8(FF_URL_FOC) != 0 {
+        set ta: uint64 = ff_tab_addr(peek8(FF_CUR_TAB))
+        if key == 10 { ff_navigate_buf(ta + 16, peek64(ta + 4)) }
+        else if key == 8 { set ul: uint64 = peek64(ta + 4); if ul > 0 { poke64(ta + 4, ul - 1) } }
+        else if key >= 32 && key <= 126 { set ul2: uint64 = peek64(ta + 4); if ul2 < 78 { poke8(ta + 16 + ul2, key); poke64(ta + 4, ul2 + 1) } }
+    }
+}
+
+export fn desktop_run() {
+    set sw: int32 = gfx.gfx_w(); set sh: int32 = gfx.gfx_h()
+    set bw: int32 = sw >= 1000 ? 740 : 620
+    set bh: int32 = sh >= 700 ? 520 : 450
+
+    win_set_rect(WIN_BROWSER,  156, 36, bw, bh)
+    win_set_rect(WIN_EXPLORER, 178, 56, bw - 20, bh - 20)
+    win_set_rect(WIN_TERM,     166, 74, bw - 20, bh - 30)
+    win_set_rect(WIN_PLAYER,   280, 120, 400, 316)
+    win_set_rect(WIN_STUDIO,   160, 44, bw - 10, bh - 10)
+
+    set z: int32 = 0
+    while z < 5 { win_set_open(z, false); z = z + 1 }
+    poke32(DT_ACTIVE, 0); poke8(DT_START_OPEN, 0); poke8(DT_WIFI_OPEN, 0); poke8(DT_DRAG_WIN, 255)
+    poke32(DT_EXP_SEL, 0); poke32(DT_NEW_CNT, 0); poke64(TERM_IN_LEN, 0)
+
+    memory.kmemset(FF_TABS_BASE, 0, 512)
+    ff_init_tab(0, "about:home", 0)
+    ff_init_tab(1, "about:network", 2)
+    poke8(FF_CUR_TAB, 0); poke8(FF_URL_FOC, 0); poke8(FF_DL_STATUS, 0)
+
+    set demo: string = "print(\"Merhaba Native AEX1 x86_64!\")\nset a = 15\nset b = 27\nset sonuc = a + b\nprint(sonuc)\nis sonuc = 42\nloop 4 print(i)"
+    set dlen: uint64 = memory.kstrlen(demo)
+    memory.kmemcpy(IDE_BUF, demo as uint64, dlen); poke64(IDE_LEN, dlen); poke8(IDE_STATUS, 0)
+
+    set usage: uint8 = wizard.prof_usage()
+    if usage == 0 { open_app(WIN_STUDIO) }
+    else if usage == 1 { open_app(WIN_BROWSER) }
+    else if usage == 2 { open_app(WIN_PLAYER) }
+    else { open_app(WIN_TERM) }
+
+    set dirty: bool = true
+    while true {
+        if audio.audio_tick() { dirty = true }
+        if net.net_poll_bg() { dirty = true }
+        if dirty { render_desktop(input.input_mouse_x(), input.input_mouse_y()); dirty = false }
+        if !input.input_poll() { cpu.pause(); continue }
+        dirty = true
+        set mx: int32 = input.input_mouse_x(); set my: int32 = input.input_mouse_y()
+
+        set dw: uint8 = peek8(DT_DRAG_WIN)
+        if dw != 255 {
+            if !input.input_mouse_down() { poke8(DT_DRAG_WIN, 255) }
+            else {
+                set nx: int32 = mx - (peek32(DT_DRAG_OX) as int32)
+                set ny: int32 = my - (peek32(DT_DRAG_OY) as int32)
+                if ny < 0 { ny = 0 }
+                if ny > sh - 80 { ny = sh - 80 }
+                win_set_pos(dw as int32, nx, ny)
+            }
+            continue
+        }
+        if input.input_mouse_clicked() { handle_desktop_click(mx, my) }
+        set key: byte = input.input_last_key()
+        if key != 0 { handle_desktop_key(key) }
+    }
+}

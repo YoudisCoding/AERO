@@ -1,0 +1,67 @@
+{
+  "comments": {
+    "lineComment": "//",
+    "blockComment": ["/*", "*/"]
+  },
+  "brackets": [
+    ["{", "}"],
+    ["[", "]"],
+    ["(", ")"]
+  ],
+  "autoClosingPairs": [
+    { "open": "{", "close": "}" },
+    { "open": "[", "close": "]" },
+    { "open": "(", "close": ")" },
+    { "open": "\"", "close": "\"", "notIn": ["string"] },
+    { "open": "'", "close": "'", "notIn": ["string", "comment"] }
+  ],
+  "surroundingPairs": [
+    ["{", "}"],
+    ["[", "]"],
+    ["(", ")"],
+    ["\"", "\""],
+    ["'", "'"]
+  ],
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*(?:(?:export|kernel|driver|interrupt|packed)\\s+)*(?:if|elif|else\\s+if|else|while|until|loop|for|repeat|function|fn|struct|enum|impl|match|unsafe|defer|guard)\\b[^\\n]*:\\s*(?://.*)?$|^\\s*[^\\n]*[:\\{]\\s*(?://.*)?$|^\\s*(?:(?:export|kernel|driver|interrupt|packed)\\s+)*(?:if|elif|else\\s+if|else|while|until|loop|for|repeat|function|fn|struct|enum|impl|match|unsafe|guard)\\b(?![^\\n]*=>)(?![^\\n]*:\\s*\\S)[^\\n]*$",
+    "decreaseIndentPattern": "^\\s*(?:elif\\b|else\\b|else\\s+if\\b|\\}|\\]|\\))\\s*"
+  },
+  "onEnterRules": [
+    {
+      "beforeText": "^\\s*(?:(?:export|kernel|driver|interrupt|packed)\\s+)*(?:if|elif|else\\s+if|else|while|until|loop|for|repeat|function|fn|struct|enum|impl|match|unsafe|defer|guard)\\b.*:\\s*(?://.*)?$",
+      "action": { "indent": "indent" }
+    },
+    {
+      "beforeText": "^\\s*ui\\.(?:window|button)\\s*\\(.*\\)\\s*:?\\s*(?://.*)?$",
+      "action": { "indent": "indent" }
+    },
+    {
+      "beforeText": "^\\s*(?:(?:export|kernel|driver|interrupt|packed)\\s+)*(?:if|elif|else\\s+if|else|while|until|loop|for|repeat|function|fn|struct|enum|impl|match|unsafe)\\b(?![^\\n]*=>)(?![^\\n]*:\\s*\\S)[^\\n\\{\\}]*$",
+      "action": { "indent": "indent" }
+    },
+    {
+      "beforeText": "^\\s*.*:\\s*(?://.*)?$",
+      "action": { "indent": "indent" }
+    },
+    {
+      "beforeText": "^\\s*.*\\{\\s*(?://.*)?$",
+      "afterText": "^\\s*\\}",
+      "action": { "indent": "indentOutdent" }
+    },
+    {
+      "beforeText": "^\\s*.*\\{\\s*(?://.*)?$",
+      "action": { "indent": "indent" }
+    },
+    {
+      "beforeText": "^\\s*(?:return\\b.*|break\\b|continue\\b)\\s*(?://.*)?$",
+      "action": { "indent": "outdent" }
+    }
+  ],
+  "folding": {
+    "offSide": true,
+    "markers": {
+      "start": "^\\s*//\\s*#?region\\b",
+      "end": "^\\s*//\\s*#?endregion\\b"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+source = "aero_driver.ar"
+output = "build/AeroDriver.sys"
+file_type = "sys"
+mode = "driver"
+optimization = "release"
+target = "x86_64-pc-windows-msvc"

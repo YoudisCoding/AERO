@@ -1,0 +1,470 @@
+// ============================================================================
+// AERO-OS v0.3 — Self-Hosted In-OS AERO-to-x86_64 Native Machine Code Compiler
+// + Real `AEX1` Binary Executable Format & CPU Native Executor!
+//
+// Compiles .ar source directly into REAL x86_64 machine code opcodes (`push rbp`,
+// `mov rax, imm64`, `add/sub/imul/idiv`, native `loop` jumps, `call [r12+off]`)
+// saved as `<name>.aex` in RAMFS, then executes the raw machine code on the CPU!
+// ============================================================================
+
+use cpu
+module memory = connect("memory.ar")
+module ramfs = connect("ramfs.ar")
+module audio = connect("audio.ar")
+
+// Execution Arena & Compiler Buffers @ 0x160000..0x16FFFF
+const AEX_CODE_ARENA: uint64  = 0x160000 // Native compiled x86_64 code runs here (16 KiB)
+const AEX_RODATA_ADDR: uint64 = 0x164000 // String literals live here (8 KiB)
+const AEX_SYSCALL_TBL: uint64 = 0x168000 // Kernel syscall function pointer table
+const AEX_OUT_FILE: uint64    = 0x169000 // Final AEX1 binary file staging buffer (4 KiB)
+const AEX_VAR_NAMES: uint64   = 0x16A000 // 16 local variable names x 24B
+const AEX_STATE: uint64       = 0x16B000 // Compiler cursor state
+
+// Offsets inside AEX_STATE
+const AS_CPOS: uint64  = 0x16B000 // u64 code write offset
+const AS_RPOS: uint64  = 0x16B008 // u64 rodata write offset
+const AS_VCNT: uint64  = 0x16B010 // u64 local var count (max 16)
+const AS_EPOS: uint64  = 0x16B018 // u64 expr parser pos
+const AS_EEND: uint64  = 0x16B020 // u64 expr parser end
+const AS_ERR: uint64   = 0x16B028 // u8 error flag
+const AS_CB_STR: uint64 = 0x16B030 // u64 kernel print_str callback
+const AS_CB_INT: uint64 = 0x16B038 // u64 kernel print_int callback
+const AS_CB_BOOL: uint64 = 0x16B040 // u64 kernel print_bool callback
+
+const AEX_MAGIC: uint32 = 0x31584541 // "AEX1"
+
+// Register kernel printing callbacks so compiled .aex binaries print to Komut Istemi!
+export fn aeroc_register_syscalls(fn_str: uint64, fn_int: uint64, fn_bool: uint64, fn_beep: uint64) {
+    poke64(AEX_SYSCALL_TBL + 0, fn_str)
+    poke64(AEX_SYSCALL_TBL + 8, fn_int)
+    poke64(AEX_SYSCALL_TBL + 16, fn_bool)
+    poke64(AEX_SYSCALL_TBL + 24, fn_beep)
+}
+
+// ============================================================================
+// x86_64 MACHINE CODE EMITTER PRIMITIVES
+// ============================================================================
+
+fn emit8(b: byte) {
+    set p: uint64 = peek64(AS_CPOS)
+    if p < 3400 {
+        poke8(AEX_CODE_ARENA + p, b)
+        poke64(AS_CPOS, p + 1)
+    }
+}
+
+fn emit32(v: uint32) {
+    emit8((v & 255) as byte)
+    emit8(((v >> 8) & 255) as byte)
+    emit8(((v >> 16) & 255) as byte)
+    emit8(((v >> 24) & 255) as byte)
+}
+
+fn emit64(v: uint64) {
+    emit32((v & 0xFFFFFFFF) as uint32)
+    emit32(((v >> 32) & 0xFFFFFFFF) as uint32)
+}
+
+// mov rax, imm64  (48 B8 <imm64>)
+fn emit_mov_rax_imm64(v: int64) {
+    emit8(0x48); emit8(0xB8); emit64(v as uint64)
+}
+
+// mov rdi, imm64  (48 BF <imm64>)
+fn emit_mov_rdi_imm64(v: uint64) {
+    emit8(0x48); emit8(0xBF); emit64(v)
+}
+
+// Local variable stack offset: slot i (0..15) -> [rbp - (16 + i*8)] (disp8 in -16..-136 -> use disp32 for safety!)
+fn var_disp32(slot: uint64) -> uint32 {
+    set neg: int32 = 0 - (16 + ((slot as int32) * 8))
+    return neg as uint32
+}
+
+// mov [rbp + disp32], rax  (48 89 85 <disp32>)
+fn emit_store_var(slot: uint64) {
+    emit8(0x48); emit8(0x89); emit8(0x85); emit32(var_disp32(slot))
+}
+
+// mov rax, [rbp + disp32]  (48 8B 85 <disp32>)
+fn emit_load_var(slot: uint64) {
+    emit8(0x48); emit8(0x8B); emit8(0x85); emit32(var_disp32(slot))
+}
+
+// call qword [r12 + off8]  (41 FF 54 24 <off8>)
+fn emit_syscall(off8: byte) {
+    emit8(0x41); emit8(0xFF); emit8(0x54); emit8(0x24); emit8(off8)
+}
+
+// Intern string literal into AEX_RODATA_ADDR and return its runtime absolute address
+fn intern_rodata(src: uint64, len: uint64) -> uint64 {
+    set rp: uint64 = peek64(AS_RPOS)
+    set cap: uint64 = len > 200 ? 200 : len
+    memory.kmemcpy(AEX_RODATA_ADDR + rp, src, cap)
+    poke8(AEX_RODATA_ADDR + rp + cap, 0)
+    poke64(AS_RPOS, rp + cap + 1)
+    return AEX_RODATA_ADDR + rp
+}
+
+// ============================================================================
+// LOCAL VARIABLE SYMBOL TABLE (16 slots)
+// ============================================================================
+
+fn is_sp(b: byte) -> bool { return b == 32 || b == 9 || b == 13 || b == 10 }
+fn is_dig(b: byte) -> bool { return b >= 48 && b <= 57 }
+fn is_alp(b: byte) -> bool { return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 }
+fn is_aln(b: byte) -> bool { return is_alp(b) || is_dig(b) }
+
+fn sk_ws(p: uint64, e: uint64) -> uint64 { set q: uint64 = p; while q < e && is_sp(peek8(q)) { q = q + 1 }; return q }
+fn tr_end(p: uint64, e: uint64) -> uint64 { set q: uint64 = e; while q > p && is_sp(peek8(q - 1)) { q = q - 1 }; return q }
+
+fn match_kw(p: uint64, e: uint64, lit: string) -> bool {
+    set lp: uint64 = lit as uint64
+    set ll: uint64 = memory.kstrlen(lit)
+    if e - p < ll { return false }
+    set i: uint64 = 0
+    while i < ll { if peek8(p + i) != peek8(lp + i) { return false }; i = i + 1 }
+    if p + ll < e && is_aln(peek8(p + ll)) { return false }
+    return true
+}
+
+fn find_or_add_var(ptr: uint64, len: uint64) -> int64 {
+    set clen: uint64 = len > 20 ? 20 : len
+    set cnt: uint64 = peek64(AS_VCNT)
+    set i: uint64 = 0
+    while i < cnt {
+        set slot: uint64 = AEX_VAR_NAMES + i * 24
+        if (peek8(slot) as uint64) == clen {
+            set eq: bool = true
+            set j: uint64 = 0
+            while j < clen { if peek8(slot + 1 + j) != peek8(ptr + j) { eq = false; break }; j = j + 1 }
+            if eq { return i as int64 }
+        }
+        i = i + 1
+    }
+    if cnt >= 16 { return -1 }
+    set ns: uint64 = AEX_VAR_NAMES + cnt * 24
+    poke8(ns, clen as byte)
+    memory.kmemcpy(ns + 1, ptr, clen)
+    poke64(AS_VCNT, cnt + 1)
+    return cnt as int64
+}
+
+// ============================================================================
+// EXPRESSION COMPILER -> EMITS x86_64 CODE LEAVING RESULT IN %RAX!
+// ============================================================================
+
+fn ce_pos() -> uint64 { return peek64(AS_EPOS) }
+fn ce_end() -> uint64 { return peek64(AS_EEND) }
+fn ce_set(p: uint64) { poke64(AS_EPOS, p) }
+fn ce_ws() { ce_set(sk_ws(ce_pos(), ce_end())) }
+fn ce_peek() -> byte { set p: uint64 = ce_pos(); return p >= ce_end() ? 0 : peek8(p) }
+
+fn compile_factor() {
+    ce_ws()
+    set ch: byte = ce_peek()
+    if ch == 45 { // unary '-'
+        ce_set(ce_pos() + 1)
+        compile_factor()
+        // neg rax (48 F7 D8)
+        emit8(0x48); emit8(0xF7); emit8(0xD8)
+        return
+    }
+    if ch == 40 { // '(' expr ')'
+        ce_set(ce_pos() + 1)
+        compile_expr()
+        ce_ws()
+        if ce_peek() == 41 { ce_set(ce_pos() + 1) }
+        return
+    }
+    if is_dig(ch) {
+        set p: uint64 = ce_pos()
+        set e: uint64 = ce_end()
+        set val: int64 = 0
+        while p < e && is_dig(peek8(p)) {
+            val = val * 10 + ((peek8(p) - 48) as int64)
+            p = p + 1
+        }
+        ce_set(p)
+        emit_mov_rax_imm64(val)
+        return
+    }
+    if is_alp(ch) {
+        set s: uint64 = ce_pos()
+        set p: uint64 = s
+        set e: uint64 = ce_end()
+        while p < e && is_aln(peek8(p)) { p = p + 1 }
+        ce_set(p)
+        set idx: int64 = find_or_add_var(s, p - s)
+        if idx >= 0 { emit_load_var(idx as uint64) } else { emit_mov_rax_imm64(0) }
+        return
+    }
+    emit_mov_rax_imm64(0)
+}
+
+fn compile_term() {
+    compile_factor()
+    while true {
+        ce_ws()
+        set op: byte = ce_peek()
+        if op == 42 || op == 47 {
+            ce_set(ce_pos() + 1)
+            emit8(0x50) // push rax (LHS)
+            compile_factor()
+            // Move RHS into rcx (48 89 C1), pop LHS into rax (58)
+            emit8(0x48); emit8(0x89); emit8(0xC1)
+            emit8(0x58)
+            if op == 42 {
+                // imul rax, rcx  (48 0F AF C1)
+                emit8(0x48); emit8(0x0F); emit8(0xAF); emit8(0xC1)
+            } else {
+                // cqo; idiv rcx (48 99; 48 F7 F9)
+                emit8(0x48); emit8(0x99); emit8(0x48); emit8(0xF7); emit8(0xF9)
+            }
+        } else { break }
+    }
+}
+
+fn compile_expr() {
+    compile_term()
+    while true {
+        ce_ws()
+        set op: byte = ce_peek()
+        if op == 43 || op == 45 {
+            ce_set(ce_pos() + 1)
+            emit8(0x50) // push rax (LHS)
+            compile_term()
+            emit8(0x48); emit8(0x89); emit8(0xC1) // mov rcx, rax (RHS)
+            emit8(0x58)                           // pop rax (LHS)
+            if op == 43 {
+                emit8(0x48); emit8(0x01); emit8(0xC8) // add rax, rcx
+            } else {
+                emit8(0x48); emit8(0x29); emit8(0xC8) // sub rax, rcx
+            }
+        } else { break }
+    }
+}
+
+fn compile_expr_slice(s: uint64, e: uint64) {
+    poke64(AS_EPOS, s)
+    poke64(AS_EEND, e)
+    compile_expr()
+}
+
+// ============================================================================
+// STATEMENT COMPILER (set, print, is, loop, beep) -> NATIVE x86_64!
+// ============================================================================
+
+fn compile_stmt(s0: uint64, e0: uint64) {
+    set s: uint64 = sk_ws(s0, e0)
+    set e: uint64 = tr_end(s, e0)
+    if s >= e { return }
+    if e - s >= 2 && peek8(s) == 47 && peek8(s + 1) == 47 { return } // comment
+
+    // print("...") or print(expr)
+    if match_kw(s, e, "print") {
+        set a: uint64 = sk_ws(s + 5, e)
+        set b: uint64 = tr_end(a, e)
+        if b - a >= 2 && peek8(a) == 40 && peek8(b - 1) == 41 {
+            a = sk_ws(a + 1, b - 1); b = tr_end(a, b - 1)
+        }
+        if b - a >= 2 && peek8(a) == 34 && peek8(b - 1) == 34 {
+            set raddr: uint64 = intern_rodata(a + 1, b - a - 2)
+            emit_mov_rdi_imm64(raddr)
+            emit_syscall(0) // sys_print_str(rdi)
+            return
+        }
+        compile_expr_slice(a, b)
+        emit8(0x48); emit8(0x89); emit8(0xC7) // mov rdi, rax
+        emit_syscall(8) // sys_print_int(rdi)
+        return
+    }
+
+    // beep(freq)
+    if match_kw(s, e, "beep") {
+        set a: uint64 = sk_ws(s + 4, e)
+        set b: uint64 = tr_end(a, e)
+        if b - a >= 2 && peek8(a) == 40 && peek8(b - 1) == 41 { a = a + 1; b = b - 1 }
+        compile_expr_slice(a, b)
+        emit8(0x48); emit8(0x89); emit8(0xC7)
+        emit_syscall(24) // sys_beep(rdi)
+        return
+    }
+
+    // set name = expr
+    if match_kw(s, e, "set") {
+        set eq: uint64 = s + 3
+        while eq < e && peek8(eq) != 61 { eq = eq + 1 }
+        if eq < e {
+            set ns: uint64 = sk_ws(s + 3, eq)
+            set ne: uint64 = tr_end(ns, eq)
+            set slot: int64 = find_or_add_var(ns, ne - ns)
+            if slot >= 0 {
+                compile_expr_slice(eq + 1, e)
+                emit_store_var(slot as uint64)
+            }
+        }
+        return
+    }
+
+    // is lhs (=|>|<) rhs -> native CMP + SETcc + sys_print_bool!
+    if match_kw(s, e, "is") {
+        set p: uint64 = sk_ws(s + 2, e)
+        set op_p: uint64 = p
+        set op_c: byte = 0
+        while op_p < e {
+            set c: byte = peek8(op_p)
+            if c == 61 || c == 62 || c == 60 { op_c = c; break }
+            op_p = op_p + 1
+        }
+        if op_c != 0 {
+            set rhs_s: uint64 = op_p + 1
+            if rhs_s < e && peek8(rhs_s) == 61 { rhs_s = rhs_s + 1 }
+            compile_expr_slice(p, op_p)
+            emit8(0x50) // push rax (LHS)
+            compile_expr_slice(rhs_s, e)
+            emit8(0x48); emit8(0x89); emit8(0xC1) // mov rcx, rax (RHS)
+            emit8(0x58)                           // pop rax (LHS)
+            emit8(0x48); emit8(0x39); emit8(0xC8) // cmp rax, rcx
+            // sete/setg/setl al (0F 94/9F/9C C0)
+            emit8(0x0F)
+            emit8(op_c == 61 ? 0x94 : (op_c == 62 ? 0x9F : 0x9C))
+            emit8(0xC0)
+            // movzx rdi, al (48 0F B6 F8)
+            emit8(0x48); emit8(0x0F); emit8(0xB6); emit8(0xF8)
+            emit_syscall(16) // sys_print_bool(rdi)
+        }
+        return
+    }
+
+    // loop N <stmt> -> REAL NATIVE x86_64 HARDWARE LOOP!
+    if match_kw(s, e, "loop") {
+        set p1: uint64 = sk_ws(s + 4, e)
+        set p2: uint64 = p1
+        while p2 < e && !is_sp(peek8(p2)) { p2 = p2 + 1 }
+        if p2 >= e { return }
+        set nval: int64 = 0
+        set k: uint64 = p1
+        while k < p2 && is_dig(peek8(k)) { nval = nval * 10 + ((peek8(k) - 48) as int64); k = k + 1 }
+        if nval <= 0 || nval > 64 { return }
+
+        set i_slot: int64 = find_or_add_var("i" as uint64, 1)
+        if i_slot < 0 { return }
+        // Initialize i = 0
+        emit_mov_rax_imm64(0)
+        emit_store_var(i_slot as uint64)
+
+        // Loop head address:
+        set head_pos: uint64 = peek64(AS_CPOS)
+        emit_load_var(i_slot as uint64)
+        emit8(0x48); emit8(0x3D); emit32(nval as uint32) // cmp rax, imm32
+        // jge <rel32> (0F 8D <patch>)
+        emit8(0x0F); emit8(0x8D)
+        set patch_at: uint64 = peek64(AS_CPOS)
+        emit32(0)
+
+        // Loop body
+        compile_stmt(p2, e)
+
+        // i = i + 1
+        emit_load_var(i_slot as uint64)
+        emit8(0x48); emit8(0x83); emit8(0xC0); emit8(0x01) // add rax, 1
+        emit_store_var(i_slot as uint64)
+
+        // jmp rel32 back to head_pos (E9 <rel32>)
+        emit8(0xE9)
+        set after_jmp: uint64 = peek64(AS_CPOS) + 4
+        set back_rel: int32 = (head_pos as int32) - (after_jmp as int32)
+        emit32(back_rel as uint32)
+
+        // Patch jge target to current position!
+        set end_pos: uint64 = peek64(AS_CPOS)
+        set fwd_rel: int32 = (end_pos as int32) - ((patch_at + 4) as int32)
+        poke32(AEX_CODE_ARENA + patch_at, fwd_rel as uint32)
+        return
+    }
+
+    // Re-assignment: name = expr
+    set eq2: uint64 = s
+    while eq2 < e && peek8(eq2) != 61 { eq2 = eq2 + 1 }
+    if eq2 > s && eq2 < e && is_alp(peek8(s)) {
+        set ne2: uint64 = tr_end(s, eq2)
+        set slot2: int64 = find_or_add_var(s, ne2 - s)
+        if slot2 >= 0 {
+            compile_expr_slice(eq2 + 1, e)
+            emit_store_var(slot2 as uint64)
+        }
+    }
+}
+
+// Compiles AERO source text into a real AEX1 native x86_64 binary executable in RAMFS!
+// Returns compiled total binary size in bytes (>0 on success, 0 on error).
+export fn aeroc_compile_to_ramfs(src_ptr: uint64, src_len: uint64, out_name_ptr: uint64, out_name_len: uint64) -> uint64 {
+    poke64(AS_CPOS, 0)
+    poke64(AS_RPOS, 0)
+    poke64(AS_VCNT, 0)
+    poke8(AS_ERR, 0)
+
+    // Emit x86_64 Function Prologue (16-byte aligned stack, r12 = syscall table)
+    emit8(0x55)                         // push rbp
+    emit8(0x48); emit8(0x89); emit8(0xE5) // mov rbp, rsp
+    emit8(0x41); emit8(0x54)             // push r12
+    emit8(0x49); emit8(0x89); emit8(0xFC) // mov r12, rdi (syscall table)
+    emit8(0x48); emit8(0x81); emit8(0xEC); emit32(152) // sub rsp, 152 (keeps 16B alignment!)
+
+    // Compile every line of AERO source
+    set pos: uint64 = 0
+    while pos < src_len {
+        set lend: uint64 = pos
+        while lend < src_len && peek8(src_ptr + lend) != 10 { lend = lend + 1 }
+        compile_stmt(src_ptr + pos, src_ptr + lend)
+        pos = lend + 1
+    }
+
+    // Emit x86_64 Function Epilogue (return 0)
+    emit8(0x48); emit8(0x31); emit8(0xC0) // xor rax, rax
+    emit8(0x48); emit8(0x81); emit8(0xC4); emit32(152) // add rsp, 152
+    emit8(0x41); emit8(0x5C)             // pop r12
+    emit8(0x5D)                          // pop rbp
+    emit8(0xC3)                          // ret
+
+    set csize: uint64 = peek64(AS_CPOS)
+    set rsize: uint64 = peek64(AS_RPOS)
+    set total: uint64 = 16 + csize + rsize
+    if total > 3950 { return 0 }
+
+    // Pack AEX1 Binary Header (16 bytes) + Machine Code + Rodata
+    poke32(AEX_OUT_FILE + 0, AEX_MAGIC)
+    poke32(AEX_OUT_FILE + 4, csize as uint32)
+    poke32(AEX_OUT_FILE + 8, rsize as uint32)
+    poke32(AEX_OUT_FILE + 12, 0) // entry offset 0
+    memory.kmemcpy(AEX_OUT_FILE + 16, AEX_CODE_ARENA, csize)
+    if rsize > 0 {
+        memory.kmemcpy(AEX_OUT_FILE + 16 + csize, AEX_RODATA_ADDR, rsize)
+    }
+
+    if !ramfs.fs_write_buf(out_name_ptr, out_name_len, AEX_OUT_FILE, total) {
+        return 0
+    }
+    return total
+}
+
+// Loads a real AEX1 binary from RAMFS and EXECUTES ITS x86_64 MACHINE CODE ON THE CPU!
+// Returns >=0 exit code, or -1 if invalid AEX1 binary.
+export fn aeroc_exec_aex_idx(idx: uint64) -> int64 {
+    if !ramfs.fs_slot_used(idx) { return -1 }
+    set data: uint64 = ramfs.fs_slot_data_ptr(idx)
+    set dlen: uint64 = ramfs.fs_slot_data_len(idx)
+    if dlen < 16 || peek32(data) != AEX_MAGIC { return -1 }
+
+    set csize: uint64 = peek32(data + 4) as uint64
+    set rsize: uint64 = peek32(data + 8) as uint64
+    if 16 + csize + rsize > dlen { return -1 }
+
+    memory.kmemcpy(AEX_CODE_ARENA, data + 16, csize)
+    if rsize > 0 {
+        memory.kmemcpy(AEX_RODATA_ADDR, data + 16 + csize, rsize)
+    }
+    // REAL NATIVE x86_64 EXECUTION!
+    return cpu.exec_code(AEX_CODE_ARENA, AEX_SYSCALL_TBL)
+}

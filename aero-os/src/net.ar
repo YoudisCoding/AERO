@@ -1,0 +1,637 @@
+// ============================================================================
+// AERO-OS v0.3 — Real Bare-Metal PCI + Intel E1000 (82540EM) Network Driver
+// + Real Ethernet / ARP / IPv4 / UDP-DNS / TCP / HTTP-1.0 Client & Downloader!
+// Works natively with VirtualBox (default Intel PRO/1000 MT Desktop NAT/Bridged)
+// and QEMU (`-netdev user,id=n0 -device e1000,netdev=n0`)!
+// ============================================================================
+
+use cpu, serial
+module memory = connect("memory.ar")
+
+// E1000 & Network State @ 0x130000..0x14FFFF (128 KiB, fits inside 8 MB RAM!)
+const E1K_RX_DESC: uint64  = 0x130000 // 8 x 16B = 128B (aligned 16)
+const E1K_TX_DESC: uint64  = 0x130200 // 8 x 16B = 128B
+const E1K_RX_BUFS: uint64  = 0x131000 // 8 x 2048B = 16 KiB
+const E1K_TX_BUFS: uint64  = 0x135000 // 8 x 2048B = 16 KiB
+const NET_STATE: uint64    = 0x139000 // Network variables
+const NET_PKT_TMP: uint64  = 0x13A000 // 2048B outgoing packet scratch
+const NET_HTTP_TMP: uint64 = 0x13B000 // 16 KiB raw HTTP response accumulator
+
+// Offsets inside NET_STATE (0x139000)
+const NS_FOUND: uint64    = 0x139000 // u8 (1 = Intel E1000 PCI NIC detected)
+const NS_LINK_UP: uint64  = 0x139001 // u8 (1 = connected / ARP ready)
+const NS_RX_CUR: uint64   = 0x139002 // u8 (0..7)
+const NS_TX_CUR: uint64   = 0x139003 // u8 (0..7)
+const NS_PCI_DEV: uint64  = 0x139004 // u16 PCI Device ID
+const NS_MMIO: uint64     = 0x139008 // u64 BAR0 MMIO Base
+const NS_MAC: uint64      = 0x139010 // 6 bytes local MAC
+const NS_GW_MAC: uint64   = 0x139018 // 6 bytes gateway MAC
+const NS_GW_OK: uint64    = 0x13901E // u8
+const NS_LOCAL_IP: uint64 = 0x139020 // u32 (big-endian: 10.0.2.15)
+const NS_GW_IP: uint64    = 0x139024 // u32 (10.0.2.2)
+const NS_DNS_IP: uint64   = 0x139028 // u32 (10.0.2.3)
+const NS_RX_CNT: uint64   = 0x139030 // u64 packets received
+const NS_TX_CNT: uint64   = 0x139038 // u64 packets transmitted
+const NS_PORT_SEQ: uint64 = 0x139040 // u16 ephemeral source port
+const NS_LAST_ARP: uint64 = 0x139048 // u64 last background ARP rdtsc
+
+// PCI Configuration Mechanism #1 (Ports 0xCF8 / 0xCFC)
+fn pci_read32(bus: uint32, dev: uint32, func: uint32, off: uint32) -> uint32 {
+    set addr: uint32 = 0x80000000 | (bus << 16) | (dev << 11) | (func << 8) | (off & 0xFC)
+    cpu.out32(0xCF8, addr)
+    return cpu.in32(0xCFC)
+}
+
+fn pci_write32(bus: uint32, dev: uint32, func: uint32, off: uint32, val: uint32) {
+    set addr: uint32 = 0x80000000 | (bus << 16) | (dev << 11) | (func << 8) | (off & 0xFC)
+    cpu.out32(0xCF8, addr)
+    cpu.out32(0xCFC, val)
+}
+
+fn e1k_rd(reg: uint64) -> uint32 {
+    return peek32(peek64(NS_MMIO) + reg)
+}
+
+fn e1k_wr(reg: uint64, val: uint32) {
+    poke32(peek64(NS_MMIO) + reg, val)
+}
+
+fn be16(v: uint16) -> uint16 {
+    return ((v & 255) << 8) | ((v >> 8) & 255)
+}
+
+fn rd_be16(addr: uint64) -> uint16 {
+    return (((peek8(addr) as uint16) << 8) | (peek8(addr + 1) as uint16))
+}
+
+fn wr_be16(addr: uint64, v: uint16) {
+    poke8(addr, ((v >> 8) & 255) as byte)
+    poke8(addr + 1, (v & 255) as byte)
+}
+
+fn rd_be32(addr: uint64) -> uint32 {
+    return ((peek8(addr) as uint32) << 24) | ((peek8(addr + 1) as uint32) << 16) | ((peek8(addr + 2) as uint32) << 8) | (peek8(addr + 3) as uint32)
+}
+
+fn wr_be32(addr: uint64, v: uint32) {
+    poke8(addr, ((v >> 24) & 255) as byte)
+    poke8(addr + 1, ((v >> 16) & 255) as byte)
+    poke8(addr + 2, ((v >> 8) & 255) as byte)
+    poke8(addr + 3, (v & 255) as byte)
+}
+
+fn ip_checksum(ptr: uint64, len: uint64) -> uint16 {
+    set sum: uint32 = 0
+    set i: uint64 = 0
+    while i + 1 < len {
+        sum = sum + (rd_be16(ptr + i) as uint32)
+        i = i + 2
+    }
+    if i < len {
+        sum = sum + ((peek8(ptr + i) as uint32) << 8)
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16)
+    }
+    return ((~sum) & 0xFFFF) as uint16
+}
+
+fn tcp_checksum(src_ip: uint32, dst_ip: uint32, tcp_ptr: uint64, tcp_len: uint64) -> uint16 {
+    set sum: uint32 = 0
+    sum = sum + ((src_ip >> 16) & 0xFFFF) + (src_ip & 0xFFFF)
+    sum = sum + ((dst_ip >> 16) & 0xFFFF) + (dst_ip & 0xFFFF)
+    sum = sum + 6 + (tcp_len as uint32)
+    set i: uint64 = 0
+    while i + 1 < tcp_len {
+        sum = sum + (rd_be16(tcp_ptr + i) as uint32)
+        i = i + 2
+    }
+    if i < tcp_len {
+        sum = sum + ((peek8(tcp_ptr + i) as uint32) << 8)
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16)
+    }
+    return ((~sum) & 0xFFFF) as uint16
+}
+
+export fn net_has_nic() -> bool { return peek8(NS_FOUND) != 0 }
+export fn net_is_online() -> bool { return peek8(NS_FOUND) != 0 && peek8(NS_LINK_UP) != 0 }
+export fn net_mac_byte(i: uint64) -> byte { return peek8(NS_MAC + i) }
+export fn net_tx_count() -> uint64 { return peek64(NS_TX_CNT) }
+export fn net_rx_count() -> uint64 { return peek64(NS_RX_CNT) }
+export fn net_pci_dev_id() -> uint16 { return peek16(NS_PCI_DEV) }
+
+fn e1k_send_raw(pkt_addr: uint64, len: uint64) {
+    if !net_has_nic() || len > 1514 { return }
+    set cur: uint64 = peek8(NS_TX_CUR) as uint64
+    set buf: uint64 = E1K_TX_BUFS + cur * 2048
+    memory.kmemcpy(buf, pkt_addr, len)
+
+    set desc: uint64 = E1K_TX_DESC + cur * 16
+    poke64(desc, buf)
+    poke16(desc + 8, len as uint16)
+    poke8(desc + 10, 0)
+    poke8(desc + 11, 0x0B) // CMD: EOP(1) | IFCS(2) | RS(8)
+    poke8(desc + 12, 0)    // STATUS = 0 (hardware sets DD bit 0 when done)
+
+    set next: uint64 = (cur + 1) & 7
+    poke8(NS_TX_CUR, next as uint8)
+    e1k_wr(0x3818, next as uint32) // TDT = next
+
+    // Wait briefly for TX DD bit
+    set t: int32 = 0
+    while (peek8(desc + 12) & 1) == 0 && t < 500000 {
+        cpu.pause()
+        t = t + 1
+    }
+    poke64(NS_TX_CNT, peek64(NS_TX_CNT) + 1)
+}
+
+// Polls one RX frame into dst_buf; returns frame length (0 if none ready)
+fn e1k_poll_rx(dst_buf: uint64) -> uint64 {
+    if !net_has_nic() { return 0 }
+    set cur: uint64 = peek8(NS_RX_CUR) as uint64
+    set desc: uint64 = E1K_RX_DESC + cur * 16
+    set st: byte = peek8(desc + 12)
+    if (st & 1) == 0 { return 0 } // DD bit not set
+
+    set flen: uint64 = peek16(desc + 8) as uint64
+    if flen > 1520 { flen = 1520 }
+    set src: uint64 = E1K_RX_BUFS + cur * 2048
+    memory.kmemcpy(dst_buf, src, flen)
+
+    // Recycle descriptor back to NIC
+    poke8(desc + 12, 0)
+    e1k_wr(0x2818, cur as uint32) // RDT = cur
+    poke8(NS_RX_CUR, ((cur + 1) & 7) as uint8)
+    poke64(NS_RX_CNT, peek64(NS_RX_CNT) + 1)
+    return flen
+}
+
+fn net_send_arp(target_ip: uint32) {
+    set p: uint64 = NET_PKT_TMP
+    memory.kmemset(p, 0, 60)
+    // Ethernet Broadcast DST FF:FF:FF:FF:FF:FF
+    set i: uint64 = 0
+    while i < 6 { poke8(p + i, 255); poke8(p + 6 + i, peek8(NS_MAC + i)); i = i + 1 }
+    wr_be16(p + 12, 0x0806) // EtherType ARP
+    wr_be16(p + 14, 1)      // HTYPE Ethernet
+    wr_be16(p + 16, 0x0800) // PTYPE IPv4
+    poke8(p + 18, 6)
+    poke8(p + 19, 4)
+    wr_be16(p + 20, 1)      // OPER Request
+    set j: uint64 = 0
+    while j < 6 { poke8(p + 22 + j, peek8(NS_MAC + j)); j = j + 1 }
+    wr_be32(p + 28, peek32(NS_LOCAL_IP))
+    wr_be32(p + 38, target_ip)
+    e1k_send_raw(p, 42)
+}
+
+export fn net_probe_gateway() -> bool {
+    if !net_has_nic() { return false }
+    set gw_ip: uint32 = peek32(NS_GW_IP)
+    set rx_scratch: uint64 = 0x139800
+    set attempt: int32 = 0
+    while attempt < 3 {
+        net_send_arp(gw_ip)
+        set tries: int32 = 0
+        while tries < 800000 {
+            set flen: uint64 = e1k_poll_rx(rx_scratch)
+            if flen >= 42 && rd_be16(rx_scratch + 12) == 0x0806 && rd_be16(rx_scratch + 20) == 2 {
+                if rd_be32(rx_scratch + 28) == gw_ip {
+                    memory.kmemcpy(NS_GW_MAC, rx_scratch + 22, 6)
+                    poke8(NS_GW_OK, 1)
+                    poke8(NS_LINK_UP, 1)
+                    return true
+                }
+            }
+            cpu.pause()
+            tries = tries + 1
+        }
+        attempt = attempt + 1
+    }
+    return peek8(NS_GW_OK) != 0
+}
+
+// Non-blocking background ARP listener (handles VirtualBox E1000 5-second LinkUpDelay automatically!)
+export fn net_poll_bg() -> bool {
+    if !net_has_nic() || peek8(NS_GW_OK) != 0 { return false }
+    set gw_ip: uint32 = peek32(NS_GW_IP)
+    set rx_scratch: uint64 = 0x139800
+    set flen: uint64 = e1k_poll_rx(rx_scratch)
+    while flen > 0 {
+        if flen >= 42 && rd_be16(rx_scratch + 12) == 0x0806 && rd_be16(rx_scratch + 20) == 2 {
+            if rd_be32(rx_scratch + 28) == gw_ip {
+                memory.kmemcpy(NS_GW_MAC, rx_scratch + 22, 6)
+                poke8(NS_GW_OK, 1)
+                poke8(NS_LINK_UP, 1)
+                return true
+            }
+        }
+        flen = e1k_poll_rx(rx_scratch)
+    }
+    // Periodically re-send 1 non-blocking ARP request every ~1.5s until LinkUpDelay finishes
+    set now: uint64 = cpu.rdtsc()
+    if now - peek64(NS_LAST_ARP) > 3000000000 {
+        poke64(NS_LAST_ARP, now)
+        net_send_arp(gw_ip)
+    }
+    return false
+}
+
+export fn net_init() {
+    memory.kmemset(NET_STATE, 0, 256)
+    memory.kmemset(E1K_RX_DESC, 0, 1024)
+    // QEMU / VirtualBox NAT defaults: IP 10.0.2.15, GW 10.0.2.2, DNS 10.0.2.3
+    poke32(NS_LOCAL_IP, 0x0A00020F)
+    poke32(NS_GW_IP,    0x0A000202)
+    poke32(NS_DNS_IP,   0x0A000203)
+    poke16(NS_PORT_SEQ, 49152)
+
+    // Scan PCI Bus 0 for Intel E1000 (Vendor 0x8086, Dev 0x100E / 0x100F / 0x10D3 / 0x1004)
+    set dev: uint32 = 0
+    while dev < 32 {
+        set id: uint32 = pci_read32(0, dev, 0, 0)
+        set vend: uint16 = (id & 0xFFFF) as uint16
+        set did: uint16 = ((id >> 16) & 0xFFFF) as uint16
+        if vend == 0x8086 && (did == 0x100E || did == 0x100F || did == 0x10D3 || did == 0x1004) {
+            // Enable PCI Memory Space (bit 1) + Bus Mastering (bit 2)
+            set cmd: uint32 = pci_read32(0, dev, 0, 4) | 0x06
+            pci_write32(0, dev, 0, 4, cmd)
+            set bar0: uint32 = pci_read32(0, dev, 0, 0x10) & 0xFFFFFFF0
+            if bar0 != 0 {
+                poke8(NS_FOUND, 1)
+                poke16(NS_PCI_DEV, did)
+                poke64(NS_MMIO, bar0 as uint64)
+                break
+            }
+        }
+        dev = dev + 1
+    }
+
+    if !net_has_nic() {
+        serial.println("NET: Intel E1000 PCI NIC not found (offline mode).")
+        return
+    }
+
+    // Reset & bring link UP (SLU bit 6)
+    e1k_wr(0x00D8, 0xFFFFFFFF) // Mask all interrupts (polling mode)
+    set ctrl: uint32 = e1k_rd(0x0000) | 0x40
+    e1k_wr(0x0000, ctrl)
+
+    // Read real hardware MAC from E1000 EEPROM (EERD @ 0x0014, words 0..2), fallback RAL0/RAH0
+    set w0: uint32 = 0; set w1: uint32 = 0; set w2: uint32 = 0
+    e1k_wr(0x0014, 1 | (0 << 8))
+    set et0: int32 = 0
+    while et0 < 100000 { set v0: uint32 = e1k_rd(0x0014); if (v0 & 0x10) != 0 { w0 = (v0 >> 16) & 0xFFFF; break }; et0 = et0 + 1 }
+    e1k_wr(0x0014, 1 | (1 << 8))
+    set et1: int32 = 0
+    while et1 < 100000 { set v1: uint32 = e1k_rd(0x0014); if (v1 & 0x10) != 0 { w1 = (v1 >> 16) & 0xFFFF; break }; et1 = et1 + 1 }
+    e1k_wr(0x0014, 1 | (2 << 8))
+    set et2: int32 = 0
+    while et2 < 100000 { set v2: uint32 = e1k_rd(0x0014); if (v2 & 0x10) != 0 { w2 = (v2 >> 16) & 0xFFFF; break }; et2 = et2 + 1 }
+
+    if w0 != 0 || w1 != 0 || w2 != 0 {
+        poke8(NS_MAC + 0, (w0 & 255) as byte)
+        poke8(NS_MAC + 1, ((w0 >> 8) & 255) as byte)
+        poke8(NS_MAC + 2, (w1 & 255) as byte)
+        poke8(NS_MAC + 3, ((w1 >> 8) & 255) as byte)
+        poke8(NS_MAC + 4, (w2 & 255) as byte)
+        poke8(NS_MAC + 5, ((w2 >> 8) & 255) as byte)
+        // Program RAL0 & RAH0 (with AV bit 31) so hardware RX filter accepts our MAC!
+        e1k_wr(0x5400, w0 | (w1 << 16))
+        e1k_wr(0x5404, w2 | 0x80000000)
+    } else {
+        set ral: uint32 = e1k_rd(0x5400)
+        set rah: uint32 = e1k_rd(0x5404)
+        poke8(NS_MAC + 0, (ral & 255) as byte)
+        poke8(NS_MAC + 1, ((ral >> 8) & 255) as byte)
+        poke8(NS_MAC + 2, ((ral >> 16) & 255) as byte)
+        poke8(NS_MAC + 3, ((ral >> 24) & 255) as byte)
+        poke8(NS_MAC + 4, (rah & 255) as byte)
+        poke8(NS_MAC + 5, ((rah >> 8) & 255) as byte)
+    }
+
+    // Setup 8 RX descriptors
+    set i: uint64 = 0
+    while i < 8 {
+        set d: uint64 = E1K_RX_DESC + i * 16
+        poke64(d, E1K_RX_BUFS + i * 2048)
+        poke64(d + 8, 0)
+        i = i + 1
+    }
+    e1k_wr(0x2800, E1K_RX_DESC as uint32) // RDBAL
+    e1k_wr(0x2804, 0)                     // RDBAH
+    e1k_wr(0x2808, 128)                   // RDLEN (8 * 16)
+    e1k_wr(0x2810, 0)                     // RDH
+    e1k_wr(0x2818, 7)                     // RDT
+    e1k_wr(0x0100, 0x0400801E)            // RCTL: EN | SBP | UPE | MPE | BAM | SECRC
+
+    // Setup 8 TX descriptors
+    set j: uint64 = 0
+    while j < 8 {
+        set td: uint64 = E1K_TX_DESC + j * 16
+        poke64(td, E1K_TX_BUFS + j * 2048)
+        poke64(td + 8, 0)
+        j = j + 1
+    }
+    e1k_wr(0x3800, E1K_TX_DESC as uint32) // TDBAL
+    e1k_wr(0x3804, 0)                     // TDBAH
+    e1k_wr(0x3808, 128)                   // TDLEN
+    e1k_wr(0x3810, 0)                     // TDH
+    e1k_wr(0x3818, 0)                     // TDT
+    e1k_wr(0x0400, 0x010400FA)            // TCTL: EN | PSP | CT | COLD
+
+    serial.println("NET: Intel E1000 initialized! Probing gateway ARP...")
+    set _ok: bool = net_probe_gateway()
+}
+
+// Parse dotted IPv4 "1.2.3.4"; returns 0 if not a raw IPv4 address
+fn parse_ipv4(ptr: uint64, len: uint64) -> uint32 {
+    set octs: uint32 = 0
+    set cur: uint32 = 0
+    set dots: uint32 = 0
+    set has_d: bool = false
+    set i: uint64 = 0
+    while i < len {
+        set c: byte = peek8(ptr + i)
+        if c >= 48 && c <= 57 {
+            cur = cur * 10 + ((c - 48) as uint32)
+            if cur > 255 { return 0 }
+            has_d = true
+        } else if c == 46 {
+            if !has_d || dots >= 3 { return 0 }
+            octs = (octs << 8) | cur
+            cur = 0
+            dots = dots + 1
+            has_d = false
+        } else {
+            return 0
+        }
+        i = i + 1
+    }
+    if !has_d || dots != 3 { return 0 }
+    return (octs << 8) | cur
+}
+
+// Sends a real UDP DNS A-record query to DNS server (10.0.2.3:53)
+export fn net_dns_resolve(host_ptr: uint64, host_len: uint64) -> uint32 {
+    set direct: uint32 = parse_ipv4(host_ptr, host_len)
+    if direct != 0 { return direct }
+    if !net_has_nic() { return 0 }
+    if peek8(NS_GW_OK) == 0 {
+        if !net_probe_gateway() { return 0 }
+    }
+
+    set p: uint64 = NET_PKT_TMP
+    memory.kmemset(p, 0, 512)
+    memory.kmemcpy(p, NS_GW_MAC, 6)
+    memory.kmemcpy(p + 6, NS_MAC, 6)
+    wr_be16(p + 12, 0x0800) // IPv4
+
+    // Build DNS payload starting at p + 42 (Eth 14 + IP 20 + UDP 8)
+    set dns: uint64 = p + 42
+    wr_be16(dns + 0, 0xAE01) // TXID
+    wr_be16(dns + 2, 0x0100) // Standard Query, RD=1
+    wr_be16(dns + 4, 1)      // QDCOUNT=1
+    set qpos: uint64 = 12
+    set seg_start: uint64 = 0
+    set k: uint64 = 0
+    while k <= host_len {
+        set is_dot: bool = k == host_len || peek8(host_ptr + k) == 46
+        if is_dot {
+            set slen: uint64 = k - seg_start
+            poke8(dns + qpos, slen as byte)
+            qpos = qpos + 1
+            memory.kmemcpy(dns + qpos, host_ptr + seg_start, slen)
+            qpos = qpos + slen
+            seg_start = k + 1
+        }
+        k = k + 1
+    }
+    poke8(dns + qpos, 0); qpos = qpos + 1
+    wr_be16(dns + qpos, 1); qpos = qpos + 2 // QTYPE A
+    wr_be16(dns + qpos, 1); qpos = qpos + 2 // QCLASS IN
+
+    set udp_len: uint64 = 8 + qpos
+    set ip_len: uint64 = 20 + udp_len
+
+    // IPv4 Header @ p + 14
+    poke8(p + 14, 0x45)
+    wr_be16(p + 16, ip_len as uint16)
+    wr_be16(p + 18, 0x1234)
+    poke8(p + 22, 64)       // TTL
+    poke8(p + 23, 17)       // Proto UDP
+    wr_be32(p + 26, peek32(NS_LOCAL_IP))
+    wr_be32(p + 30, peek32(NS_DNS_IP))
+    wr_be16(p + 24, ip_checksum(p + 14, 20))
+
+    // UDP Header @ p + 34
+    wr_be16(p + 34, 53001)  // src port
+    wr_be16(p + 36, 53)     // dst port DNS
+    wr_be16(p + 38, udp_len as uint16)
+    wr_be16(p + 40, 0)      // UDP checksum optional in IPv4
+
+    e1k_send_raw(p, 14 + ip_len)
+
+    // Poll for DNS Reply
+    set rx: uint64 = 0x139800
+    set tries: int32 = 0
+    while tries < 900000 {
+        set flen: uint64 = e1k_poll_rx(rx)
+        if flen >= 54 && rd_be16(rx + 12) == 0x0800 && peek8(rx + 23) == 17 {
+            if rd_be16(rx + 36) == 53001 && rd_be16(rx + 42) == 0xAE01 {
+                // Walk past question section to first A-record RDLENGTH==4
+                set ancount: uint16 = rd_be16(rx + 48)
+                if ancount > 0 {
+                    // Last 4 bytes of standard A-record response are often IPv4, scan cleanly from qpos!
+                    set off: uint64 = 42 + qpos
+                    set a: uint16 = 0
+                    while a < ancount && off + 12 <= flen {
+                        // Skip compressed name pointer (0xC0 xx) or labels
+                        if (peek8(rx + off) & 0xC0) == 0xC0 { off = off + 2 }
+                        else {
+                            while off < flen && peek8(rx + off) != 0 { off = off + 1 + (peek8(rx + off) as uint64) }
+                            off = off + 1
+                        }
+                        if off + 10 > flen { break }
+                        set rtype: uint16 = rd_be16(rx + off)
+                        set rdlen: uint16 = rd_be16(rx + off + 8)
+                        off = off + 10
+                        if rtype == 1 && rdlen == 4 && off + 4 <= flen {
+                            return rd_be32(rx + off)
+                        }
+                        off = off + (rdlen as uint64)
+                        a = a + 1
+                    }
+                }
+            }
+        }
+        cpu.pause()
+        tries = tries + 1
+    }
+    return 0
+}
+
+fn net_send_tcp(dst_ip: uint32, sport: uint16, dport: uint16, seq: uint32, ack: uint32, flags: byte, payload: uint64, plen: uint64) {
+    set p: uint64 = NET_PKT_TMP
+    memory.kmemset(p, 0, 64 + plen)
+    memory.kmemcpy(p, NS_GW_MAC, 6)
+    memory.kmemcpy(p + 6, NS_MAC, 6)
+    wr_be16(p + 12, 0x0800)
+
+    set tcp_len: uint64 = 20 + plen
+    set ip_len: uint64 = 20 + tcp_len
+    set lip: uint32 = peek32(NS_LOCAL_IP)
+
+    poke8(p + 14, 0x45)
+    wr_be16(p + 16, ip_len as uint16)
+    wr_be16(p + 18, sport)
+    poke8(p + 22, 64)
+    poke8(p + 23, 6) // TCP
+    wr_be32(p + 26, lip)
+    wr_be32(p + 30, dst_ip)
+    wr_be16(p + 24, ip_checksum(p + 14, 20))
+
+    set tcp: uint64 = p + 34
+    wr_be16(tcp + 0, sport)
+    wr_be16(tcp + 2, dport)
+    wr_be32(tcp + 4, seq)
+    wr_be32(tcp + 8, ack)
+    poke8(tcp + 12, 0x50) // Data offset = 5 (20 bytes)
+    poke8(tcp + 13, flags)
+    wr_be16(tcp + 14, 8192) // Window
+    if plen > 0 { memory.kmemcpy(tcp + 20, payload, plen) }
+    wr_be16(tcp + 16, tcp_checksum(lip, dst_ip, tcp, tcp_len))
+
+    e1k_send_raw(p, 14 + ip_len)
+}
+
+// Performs a REAL HTTP/1.0 GET over E1000 TCP/IP!
+// Strips HTTP headers and writes body into out_buf (up to max_len).
+// Returns: >=0 bytes downloaded, -1 no NIC, -2 DNS fail, -3 TCP connect timeout
+export fn net_http_get(url_ptr: uint64, url_len: uint64, out_buf: uint64, max_len: uint64) -> int64 {
+    if !net_has_nic() { return -1 }
+    if peek8(NS_GW_OK) == 0 {
+        if !net_probe_gateway() { return -1 }
+    }
+
+    // Strip leading "http://"
+    set s: uint64 = url_ptr
+    set l: uint64 = url_len
+    if l > 7 && peek8(s) == 104 && peek8(s + 4) == 58 && peek8(s + 5) == 47 && peek8(s + 6) == 47 {
+        s = s + 7
+        l = l - 7
+    }
+    // Split host and path
+    set slash: uint64 = 0
+    while slash < l && peek8(s + slash) != 47 { slash = slash + 1 }
+    set host_ptr: uint64 = s
+    set host_len: uint64 = slash
+    if host_len == 0 { return -2 }
+
+    set ip: uint32 = net_dns_resolve(host_ptr, host_len)
+    if ip == 0 { return -2 }
+
+    set sport: uint16 = peek16(NS_PORT_SEQ) + 1
+    if sport < 49152 { sport = 49152 }
+    poke16(NS_PORT_SEQ, sport)
+
+    set seq: uint32 = 0x10002000
+    set ack: uint32 = 0
+    // 1. TCP SYN
+    net_send_tcp(ip, sport, 80, seq, 0, 0x02, 0, 0)
+
+    set rx: uint64 = 0x139800
+    set connected: bool = false
+    set t: int32 = 0
+    while t < 1500000 {
+        set flen: uint64 = e1k_poll_rx(rx)
+        if flen >= 54 && rd_be16(rx + 12) == 0x0800 && peek8(rx + 23) == 6 {
+            if rd_be16(rx + 36) == sport {
+                set fl: byte = peek8(rx + 47)
+                if (fl & 0x12) == 0x12 { // SYN + ACK!
+                    seq = seq + 1
+                    ack = rd_be32(rx + 38) + 1
+                    net_send_tcp(ip, sport, 80, seq, ack, 0x10, 0, 0) // ACK
+                    connected = true
+                    break
+                }
+            }
+        }
+        cpu.pause()
+        t = t + 1
+    }
+    if !connected { return -3 }
+
+    // 2. Build HTTP/1.0 GET Request in 0x139400
+    set req: uint64 = 0x139400
+    set rpos: uint64 = 0
+    set g1: string = "GET "
+    memory.kmemcpy(req, g1 as uint64, 4); rpos = 4
+    if slash < l {
+        memory.kmemcpy(req + rpos, s + slash, l - slash); rpos = rpos + (l - slash)
+    } else {
+        poke8(req + rpos, 47); rpos = rpos + 1 // "/"
+    }
+    set g2: string = " HTTP/1.0\r\nHost: "
+    set g2l: uint64 = memory.kstrlen(g2)
+    memory.kmemcpy(req + rpos, g2 as uint64, g2l); rpos = rpos + g2l
+    memory.kmemcpy(req + rpos, host_ptr, host_len); rpos = rpos + host_len
+    set g3: string = "\r\nUser-Agent: AeroFox/1.0\r\nConnection: close\r\n\r\n"
+    set g3l: uint64 = memory.kstrlen(g3)
+    memory.kmemcpy(req + rpos, g3 as uint64, g3l); rpos = rpos + g3l
+
+    net_send_tcp(ip, sport, 80, seq, ack, 0x18, req, rpos) // PSH + ACK
+    seq = seq + (rpos as uint32)
+
+    // 3. Receive HTTP response chunks into NET_HTTP_TMP (max 12 KiB)
+    set raw_len: uint64 = 0
+    set idle: int32 = 0
+    while idle < 1800000 && raw_len < 12000 {
+        set flen: uint64 = e1k_poll_rx(rx)
+        if flen >= 54 && rd_be16(rx + 12) == 0x0800 && peek8(rx + 23) == 6 && rd_be16(rx + 36) == sport {
+            set ip_tot: uint64 = rd_be16(rx + 16) as uint64
+            set tcp_doff: uint64 = (((peek8(rx + 46) >> 4) & 15) as uint64) * 4
+            set hdr_tot: uint64 = 20 + tcp_doff
+            set fl2: byte = peek8(rx + 47)
+            if ip_tot > hdr_tot {
+                set dlen: uint64 = ip_tot - hdr_tot
+                set rseq: uint32 = rd_be32(rx + 38)
+                if rseq == ack {
+                    set space: uint64 = 12000 - raw_len
+                    set take: uint64 = dlen > space ? space : dlen
+                    memory.kmemcpy(NET_HTTP_TMP + raw_len, rx + 14 + hdr_tot, take)
+                    raw_len = raw_len + take
+                    ack = ack + (dlen as uint32)
+                    net_send_tcp(ip, sport, 80, seq, ack, 0x10, 0, 0)
+                    idle = 0
+                }
+            }
+            if (fl2 & 1) != 0 { // FIN
+                ack = ack + 1
+                net_send_tcp(ip, sport, 80, seq, ack, 0x11, 0, 0) // FIN + ACK
+                break
+            }
+        }
+        cpu.pause()
+        idle = idle + 1
+    }
+
+    // 4. Strip HTTP headers (find "\r\n\r\n") and copy body to out_buf
+    set body_off: uint64 = 0
+    set k: uint64 = 0
+    while k + 3 < raw_len {
+        if peek8(NET_HTTP_TMP + k) == 13 && peek8(NET_HTTP_TMP + k + 1) == 10 && peek8(NET_HTTP_TMP + k + 2) == 13 && peek8(NET_HTTP_TMP + k + 3) == 10 {
+            body_off = k + 4
+            break
+        }
+        k = k + 1
+    }
+    set blen: uint64 = raw_len >= body_off ? (raw_len - body_off) : 0
+    if blen > max_len { blen = max_len }
+    if blen > 0 { memory.kmemcpy(out_buf, NET_HTTP_TMP + body_off, blen) }
+    poke8(out_buf + blen, 0)
+    return blen as int64
+}

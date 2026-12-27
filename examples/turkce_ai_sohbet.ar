@@ -1,0 +1,55 @@
+use ai
+use system
+use string
+
+// ============================================================================
+// AERO GERCEK TURKCE AI DIYALOG ASISTANI (RTX 5060 + OLLAMA)
+// Kurulu modellerin: qwen3:8b, nova:latest, qwen2.5vl:7b
+// Komutlar: /temizle (hafizayi sifirla) | /model nova | cikis
+// ============================================================================
+
+const SYSTEM_PROMPT: string = "Sen AERO programlama dili ile yazilmis, RTX 5060 uzerinde yerel calisan samimi, zeki ve yardimsever bir Turkce yapay zeka asistanisin. Her zaman dogal, akici ve net Turkce konus. Kullaniciya kanka gibi samimi ama saygili davran."
+
+function main() {
+    set model = "qwen3:8b"
+
+    if not ai.llm_available("127.0.0.1:11434") {
+        print("Ollama sunucusu acik degil! Once Ollama uygulamasini ac veya terminalde 'ollama serve' calistir.")
+        return
+    }
+
+    set chat = ai.llm_new(model, SYSTEM_PROMPT)
+    print("============================================================")
+    print($"  AERO GERCEK TURKCE AI ASISTAN  [Model: {model} / RTX 5060]")
+    print("  Komutlar: /temizle  |  /model nova  |  /model qwen3:8b  |  cikis")
+    print("============================================================")
+
+    while true {
+        set msg = string.trim(system.read_line("\nSen: "))
+        if msg.len() == 0 {
+            continue
+        }
+        if msg == "cikis" or msg == "exit" or msg == "quit" {
+            print("AERO AI: Gorusuruz kanka! Iyi kodlamalar.")
+            break
+        }
+        if msg == "/temizle" {
+            ai.llm_clear(chat)
+            print("[Sohbet hafizasi temizlendi]")
+            continue
+        }
+        if string.starts_with(msg, "/model ") {
+            set new_model = string.split_right(msg, " ")
+            ai.llm_free(chat)
+            model = new_model
+            chat = ai.llm_new(model, SYSTEM_PROMPT)
+            print($"[Aktif model degisti: {model}]")
+            continue
+        }
+
+        set reply = ai.llm_chat(chat, msg)
+        print($"\nAERO AI: {reply}")
+    }
+
+    ai.llm_free(chat)
+}

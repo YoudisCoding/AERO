@@ -1,0 +1,216 @@
+{
+  "name": "aero-studio",
+  "displayName": "AERO Studio — Official VS Code Extension",
+  "description": "Official v0.5.0 language intelligence: brace-free indentation syntax, !\"...\" string interpolation, one-click Run, live compiler diagnostics, full stdlib IntelliSense (memedit 11 types + Freeze + Who Writes, dark-mode Win32 UI, PE32+, modding, process, AI), and ARC build system.",
+  "version": "0.5.1",
+  "publisher": "aero-lang",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Linters",
+    "Debuggers"
+  ],
+  "activationEvents": [
+    "onLanguage:aero",
+    "onLanguage:aero-arc",
+    "onLanguage:aero-hw",
+    "workspaceContains:**/*.arc",
+    "workspaceContains:**/*.ar"
+  ],
+  "main": "./src/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "aero",
+        "aliases": ["AERO", "aero"],
+        "extensions": [".ar"],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "aero-arc",
+        "aliases": ["ARC", "AERO Build Config"],
+        "extensions": [".arc"],
+        "configuration": "./arc-language-configuration.json"
+      },
+      {
+        "id": "aero-hw",
+        "aliases": ["AERO Hardware Module (Reserved)"],
+        "extensions": [".arh"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "aero",
+        "scopeName": "source.aero",
+        "path": "./syntaxes/aero.tmLanguage.json"
+      },
+      {
+        "language": "aero-arc",
+        "scopeName": "source.arc",
+        "path": "./syntaxes/arc.tmLanguage.json"
+      },
+      {
+        "language": "aero-hw",
+        "scopeName": "source.aero",
+        "path": "./syntaxes/aero.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "aero",
+        "path": "./snippets/aero.json"
+      },
+      {
+        "language": "aero-arc",
+        "path": "./snippets/arc.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "aero.run",
+        "title": "Run AERO File",
+        "category": "AERO",
+        "icon": "$(play)"
+      },
+      {
+        "command": "aero.build",
+        "title": "Build Project (.arc)",
+        "category": "AERO",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "aero.check",
+        "title": "Check Active File",
+        "category": "AERO",
+        "icon": "$(check)"
+      },
+      {
+        "command": "aero.insertPrediction",
+        "title": "Insert Filename Code Prediction",
+        "category": "AERO",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "aero.clean",
+        "title": "Clean Build Output",
+        "category": "AERO",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "aero.newProject",
+        "title": "Create New Project",
+        "category": "AERO",
+        "icon": "$(new-folder)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "aero.run",
+          "when": "resourceLangId == aero",
+          "group": "navigation@1"
+        },
+        {
+          "command": "aero.insertPrediction",
+          "when": "resourceLangId == aero || resourceLangId == aero-arc",
+          "group": "navigation@2"
+        },
+        {
+          "command": "aero.build",
+          "when": "resourceLangId == aero-arc",
+          "group": "navigation@1"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "aero.run",
+          "when": "resourceLangId == aero",
+          "group": "navigation@1"
+        },
+        {
+          "command": "aero.build",
+          "when": "resourceLangId == aero-arc",
+          "group": "navigation@1"
+        },
+        {
+          "command": "aero.check",
+          "when": "resourceLangId == aero || resourceLangId == aero-arc",
+          "group": "navigation@2"
+        },
+        {
+          "command": "aero.insertPrediction",
+          "when": "resourceLangId == aero || resourceLangId == aero-arc",
+          "group": "navigation@3"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "aero.run",
+          "when": "resourceExtname == .ar",
+          "group": "navigation@1"
+        },
+        {
+          "command": "aero.build",
+          "when": "resourceExtname == .arc",
+          "group": "navigation@1"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "aero.run",
+        "key": "ctrl+alt+r",
+        "when": "editorTextFocus && editorLangId == aero"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "aero-studio-sidebar",
+          "title": "AERO Studio",
+          "icon": "$(rocket)"
+        }
+      ]
+    },
+    "views": {
+      "aero-studio-sidebar": [
+        {
+          "id": "aeroProjectExplorer",
+          "name": "AERO Project Explorer"
+        }
+      ]
+    },
+    "configurationDefaults": {
+      "[aero]": {
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true,
+        "editor.autoIndent": "full",
+        "editor.detectIndentation": false,
+        "editor.inlineSuggest.enabled": true,
+        "editor.quickSuggestions": {
+          "other": "on",
+          "strings": "on"
+        }
+      }
+    },
+    "configuration": {
+      "title": "AERO Studio",
+      "properties": {
+        "aero.compilerPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional explicit path to aero.exe. Leave empty for automatic AppData/workspace/PATH detection."
+        },
+        "aero.enableFilenamePredictions": {
+          "type": "boolean",
+          "default": true,
+          "description": "Suggest smart AERO code templates and inline ghost-text predictions based on the active file name."
+        }
+      }
+    }
+  }
+}

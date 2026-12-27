@@ -1,0 +1,94 @@
+// ============================================================================
+// AERO-OS v0.4 HD — Adaptive Physical Memory Manager (8 MB Eco <-> 4 GB HD!)
+// Automatically scales framebuffers & kernel heap from BIOS detected RAM:
+//   - >= 16 MiB (e.g. 4 GB VM): Backbuf @ 4 MiB, Wallpaper @ 8 MiB, Heap 20 MiB
+//   -  < 16 MiB (8 MB Eco VM) : Backbuf @ 2 MiB, Wallpaper @ 3.9 MiB, Heap 2 MiB
+// ============================================================================
+
+const BOOT_RAM_BYTES: uint64 = 0x0518
+const BOOT_FB_W: uint64      = 0x0508
+const BOOT_FB_H: uint64      = 0x050C
+
+const STATE_HEAP_PTR: uint64   = 0x100018
+const STATE_ALLOC_CNT: uint64  = 0x100020
+const STATE_TOTAL_RAM: uint64  = 0x100050
+const STATE_HEAP_BASE: uint64  = 0x1000D0
+const STATE_HEAP_LIMIT: uint64 = 0x1000D8
+
+export fn mem_init() {
+    set detected: uint64 = peek64(BOOT_RAM_BYTES)
+    if detected < 0x800000 { detected = 0x800000 }
+    poke64(STATE_TOTAL_RAM, detected)
+    poke64(STATE_ALLOC_CNT, 0)
+
+    if detected >= 0x2000000 {
+        // >= 32 MiB RAM (e.g., 4 GB VirtualBox VM): 20 MiB dynamic kernel heap @ 12 MiB..32 MiB
+        poke64(STATE_HEAP_BASE,  0x00C00000)
+        poke64(STATE_HEAP_PTR,   0x00C00000)
+        poke64(STATE_HEAP_LIMIT, 0x02000000)
+    } else {
+        // 8 MB Eco layout
+        poke64(STATE_HEAP_BASE,  0x005C0000)
+        poke64(STATE_HEAP_PTR,   0x005C0000)
+        poke64(STATE_HEAP_LIMIT, 0x007C0000)
+    }
+}
+
+export fn kmalloc(size: uint64) -> uint64 {
+    if size == 0 { return 0 }
+    set aligned: uint64 = ((size + 15) >> 4) << 4
+    set cur: uint64 = peek64(STATE_HEAP_PTR)
+    set next: uint64 = cur + aligned
+    if next > peek64(STATE_HEAP_LIMIT) { return 0 }
+    poke64(STATE_HEAP_PTR, next)
+    poke64(STATE_ALLOC_CNT, peek64(STATE_ALLOC_CNT) + 1)
+    set i: uint64 = 0
+    while i < aligned { poke8(cur + i, 0); i = i + 1 }
+    return cur
+}
+
+export fn mem_used() -> uint64 {
+    set cur: uint64 = peek64(STATE_HEAP_PTR)
+    set base: uint64 = peek64(STATE_HEAP_BASE)
+    return cur >= base ? (cur - base) : 0
+}
+
+export fn mem_total() -> uint64 {
+    return peek64(STATE_HEAP_LIMIT) - peek64(STATE_HEAP_BASE)
+}
+
+export fn mem_free() -> uint64 {
+    set u: uint64 = mem_used()
+    set t: uint64 = mem_total()
+    return u >= t ? 0 : (t - u)
+}
+
+export fn mem_allocs() -> uint64 { return peek64(STATE_ALLOC_CNT) }
+export fn mem_system_total_kb() -> uint64 { return peek64(STATE_TOTAL_RAM) / 1024 }
+export fn mem_system_total_mb() -> uint64 { return peek64(STATE_TOTAL_RAM) / 1048576 }
+
+export fn mem_os_used_kb() -> uint64 {
+    set w: uint64 = peek32(BOOT_FB_W) as uint64
+    set h: uint64 = peek32(BOOT_FB_H) as uint64
+    if w == 0 { w = 1024 }
+    if h == 0 { h = 768 }
+    set active_bytes: uint64 = 524288 + (w * h * 4 * 2) + mem_used()
+    return active_bytes / 1024
+}
+
+export fn kmemset(dst: uint64, val: uint8, len: uint64) {
+    set i: uint64 = 0
+    while i < len { poke8(dst + i, val); i = i + 1 }
+}
+
+export fn kmemcpy(dst: uint64, src: uint64, len: uint64) {
+    set i: uint64 = 0
+    while i < len { poke8(dst + i, peek8(src + i)); i = i + 1 }
+}
+
+export fn kstrlen(s: string) -> uint64 {
+    set ptr: uint64 = s as uint64
+    set i: uint64 = 0
+    while peek8(ptr + i) != 0 { i = i + 1 }
+    return i
+}
