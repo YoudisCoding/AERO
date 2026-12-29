@@ -1,0 +1,24 @@
+// AERO v0.5.0 — Native UDP Sockets, DNS Resolve & TCP Latency Demo
+use network
+
+fn main():
+    set host = network.hostname()
+    set lan_ip = network.local_ip()
+    set ips = network.dns_resolve("localhost")
+    print(!"Makine: !host | Yerel IP: !lan_ip")
+    print(!"localhost DNS: !ips")
+
+    // Native UDP loopback testi (0 paket kaybi, dusuk gecikme)
+    set srv = network.udp_bind("127.0.0.1:0")
+    set cli = network.udp_bind("127.0.0.1:0")
+    network.udp_set_timeout(srv, 2000)
+
+    set srv_addr = network.udp_local_addr(srv)
+    set sent = network.udp_send_to(cli, srv_addr, "Merhaba AERO UDP!")
+    set msg = network.udp_recv_from(srv, 256)
+    set sender = network.udp_last_peer(srv)
+
+    print(!"UDP gonderildi (!sent byte) -> Alinan: '!msg' (Kimden: !sender)")
+
+    network.udp_close(cli)
+    network.udp_close(srv)

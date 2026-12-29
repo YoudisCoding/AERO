@@ -235,13 +235,27 @@ pub fn lookup_std_fn(ns: &str, func: &str) -> Option<StdFnSig> {
             ("thread", "atomic_load") => ("aero_atomic_load", vec![Type::Int64], Type::Int64),
             ("thread", "atomic_store") => ("aero_atomic_store", vec![Type::Int64, Type::Int64], Type::Void),
 
-            // Network (Native TCP + HTTP/1.1)
+            // Network (Native TCP, UDP, DNS, Ping & HTTP/1.1)
             ("network", "tcp_listen") => ("aero_net_tcp_listen", vec![Type::String], Type::Int64),
             ("network", "tcp_accept") => ("aero_net_tcp_accept", vec![Type::Int64], Type::Int64),
             ("network", "tcp_connect") => ("aero_net_tcp_connect", vec![Type::String], Type::Int64),
             ("network", "tcp_send") => ("aero_net_tcp_send", vec![Type::Int64, Type::String], Type::Int64),
             ("network", "tcp_recv") => ("aero_net_tcp_recv", vec![Type::Int64, Type::Int64], Type::String),
+            ("network", "tcp_set_nodelay") => ("aero_net_tcp_set_nodelay", vec![Type::Int64, Type::Bool], Type::Bool),
+            ("network", "tcp_set_timeout") => ("aero_net_tcp_set_timeout", vec![Type::Int64, Type::Int64], Type::Bool),
+            ("network", "tcp_peer_addr") => ("aero_net_tcp_peer_addr", vec![Type::Int64], Type::String),
+            ("network", "tcp_ping_ms") => ("aero_net_tcp_ping_ms", vec![Type::String, Type::Int32, Type::Int32], Type::Float64),
             ("network", "tcp_close") => ("aero_net_tcp_close", vec![Type::Int64], Type::Void),
+            ("network", "udp_bind") => ("aero_net_udp_bind", vec![Type::String], Type::Int64),
+            ("network", "udp_send_to") => ("aero_net_udp_send_to", vec![Type::Int64, Type::String, Type::String], Type::Int64),
+            ("network", "udp_recv_from") => ("aero_net_udp_recv_from", vec![Type::Int64, Type::Int64], Type::String),
+            ("network", "udp_last_peer") => ("aero_net_udp_last_peer", vec![Type::Int64], Type::String),
+            ("network", "udp_local_addr") => ("aero_net_udp_local_addr", vec![Type::Int64], Type::String),
+            ("network", "udp_set_timeout") => ("aero_net_udp_set_timeout", vec![Type::Int64, Type::Int64], Type::Bool),
+            ("network", "udp_close") => ("aero_net_udp_close", vec![Type::Int64], Type::Void),
+            ("network", "dns_resolve") => ("aero_net_dns_resolve", vec![Type::String], Type::String),
+            ("network", "local_ip") => ("aero_net_local_ip", vec![], Type::String),
+            ("network", "hostname") => ("aero_net_hostname", vec![], Type::String),
             ("network", "http_get") => ("aero_net_http_get", vec![Type::String], Type::String),
             ("network", "http_post") => ("aero_net_http_post", vec![Type::String, Type::String], Type::String),
 

@@ -65,11 +65,11 @@ All **26 standard library namespaces** (22 native runtime namespaces in `aero_ru
 - `thread.spawn(worker_fn: function() -> void) -> int64`, `thread.join(handle: int64)`, `thread.current_id() -> int64`, `thread.sleep_ms(ms: int64)`
 - `thread.atomic_new(initial: int64) -> int64`, `thread.atomic_add(id: int64, delta: int64) -> int64`, `thread.atomic_load(id: int64) -> int64`, `thread.atomic_store(id: int64, val: int64)`
 
-## 13. `network` (Native TCP Sockets & HTTP/1.1)
-- `network.tcp_listen(addr: string) -> int64`, `network.tcp_accept(listener_id: int64) -> int64`
-- `network.tcp_connect(addr: string) -> int64`, `network.tcp_send(sock_id: int64, data: string) -> int64`
-- `network.tcp_recv(sock_id: int64, max_bytes: int64) -> string`, `network.tcp_close(handle_id: int64)`
-- `network.http_get(url: string) -> string`, `network.http_post(url: string, body: string) -> string`
+## 13. `network` (Native TCP, UDP, DNS, Ping & HTTP/1.1)
+- **TCP**: `network.tcp_listen(addr: string) -> int64`, `network.tcp_accept(listener_id: int64) -> int64`, `network.tcp_connect(addr: string) -> int64`, `network.tcp_send(sock_id: int64, data: string) -> int64`, `network.tcp_recv(sock_id: int64, max_bytes: int64) -> string`, `network.tcp_set_nodelay(sock_id: int64, enabled: bool) -> bool`, `network.tcp_set_timeout(sock_id: int64, ms: int64) -> bool`, `network.tcp_peer_addr(sock_id: int64) -> string`, `network.tcp_ping_ms(host: string, port: int32, timeout_ms: int32) -> float64`, `network.tcp_close(handle_id: int64)`
+- **UDP**: `network.udp_bind(addr: string) -> int64`, `network.udp_send_to(sock_id: int64, addr: string, data: string) -> int64`, `network.udp_recv_from(sock_id: int64, max_bytes: int64) -> string`, `network.udp_last_peer(sock_id: int64) -> string`, `network.udp_local_addr(sock_id: int64) -> string`, `network.udp_set_timeout(sock_id: int64, ms: int64) -> bool`, `network.udp_close(sock_id: int64)`
+- **DNS & Host Info**: `network.dns_resolve(host: string) -> string`, `network.local_ip() -> string`, `network.hostname() -> string`
+- **HTTP/1.1**: `network.http_get(url: string) -> string`, `network.http_post(url: string, body: string) -> string`
 
 ## 14. `database` (Embedded Persistent Key-Value Disk Store)
 - `database.open(path: string) -> int64`, `database.put(id, key, val) -> bool`, `database.get(id, key) -> string`

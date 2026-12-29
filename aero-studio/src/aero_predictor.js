@@ -212,6 +212,25 @@ const REAL_CALL_TEMPLATES = {
     draw_text: 'draw_text(win, 20, 20, "Merhaba!", "#FFFFFF")',
     present: "present(win)",
     close: "close(win)"
+  },
+  network: {
+    udp_bind: 'udp_bind("127.0.0.1:0")',
+    udp_send_to: 'udp_send_to(sock, "127.0.0.1:9000", "Merhaba UDP!")',
+    udp_recv_from: "udp_recv_from(sock, 1024)",
+    udp_last_peer: "udp_last_peer(sock)",
+    udp_local_addr: "udp_local_addr(sock)",
+    udp_set_timeout: "udp_set_timeout(sock, 2000)",
+    udp_close: "udp_close(sock)",
+    tcp_connect: 'tcp_connect("127.0.0.1:8080")',
+    tcp_listen: 'tcp_listen("127.0.0.1:8080")',
+    tcp_set_nodelay: "tcp_set_nodelay(sock, true)",
+    tcp_set_timeout: "tcp_set_timeout(sock, 3000)",
+    tcp_peer_addr: "tcp_peer_addr(sock)",
+    tcp_ping_ms: 'tcp_ping_ms("1.1.1.1", 443, 2000)',
+    dns_resolve: 'dns_resolve("github.com")',
+    local_ip: "local_ip()",
+    hostname: "hostname()",
+    http_get: 'http_get("http://example.com/")'
   }
 };
 

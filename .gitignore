@@ -1,6 +1,7 @@
 # Rust build artifacts
 /target/
 /target_v050/
+/target_v051/
 **/target/
 
 # AERO compiled outputs & local scratch artifacts
