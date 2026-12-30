@@ -507,6 +507,9 @@ lm64_entry:
     xorl %eax, %eax
     rep stosb
 
+    /* Install 64-bit x86_64 IDT for CPU Exception Trapping (#DE/#UD/#DF/#GP/#PF -> BSOD!) */
+    call setup_idt64
+
     /* Jump into AERO freestanding 64-bit Graphical OS Kernel! */
     call aero_kernel_main
 
@@ -535,6 +538,116 @@ gdt64_desc:
 
 /* Pad .boot cleanly to 2048 bytes so GUI kernel .text starts aligned at 0x8400 */
 .org 2048
+
+/* Place 64-bit IDT & exception stubs in .text (no 2048B boot-sector size limit!) */
+.section .text.idt, "ax"
+.code64
+
+/* Weak default exception handler (overridden by AERO-OS kernel.ar -> panic.ar!) */
+.weak aero_kernel_exception_trap
+aero_kernel_exception_trap:
+    cli
+    hlt
+    jmp aero_kernel_exception_trap
+
+/* Build 32-entry 64-bit IDT at 0x0900 (512 bytes: 0x0900..0x0AFF) */
+setup_idt64:
+    movq $0x0900, %rdi
+    xorl %eax, %eax
+    movl $64, %ecx
+    rep stosq
+    leaq isr_table(%rip), %rsi
+    movq $0x0900, %rdi
+    xorl %ecx, %ecx
+.idt_fill:
+    movq (%rsi,%rcx,8), %rax
+    movw %ax, 0(%rdi)           /* offset 0..15 */
+    movw $0x08, 2(%rdi)         /* selector = 64-bit code segment 0x08 */
+    movb $0x00, 4(%rdi)         /* IST = 0 */
+    movb $0x8E, 5(%rdi)         /* Present | DPL=0 | Interrupt Gate (0xE) */
+    shrq $16, %rax
+    movw %ax, 6(%rdi)           /* offset 16..31 */
+    shrq $16, %rax
+    movl %eax, 8(%rdi)          /* offset 32..63 */
+    movl $0, 12(%rdi)           /* reserved */
+    addq $16, %rdi
+    incl %ecx
+    cmpl $32, %ecx
+    jl .idt_fill
+    lidt idt64_desc(%rip)
+    ret
+
+/* Common 64-bit exception dispatcher -> aero_kernel_exception_trap(vec, err, rip, cr2) */
+isr_common:
+    cli
+    movq 0(%rsp), %rdi          /* arg1: vector number */
+    movq 8(%rsp), %rsi          /* arg2: error code (or 0) */
+    movq 16(%rsp), %rdx         /* arg3: faulting RIP pushed by CPU */
+    movq %cr2, %rcx             /* arg4: faulting linear address CR2 */
+    movq $0x8E000, %rsp         /* Switch to clean emergency kernel stack */
+    andq $-16, %rsp
+    call aero_kernel_exception_trap
+.isr_halt:
+    cli
+    hlt
+    jmp .isr_halt
+
+.macro ISR_NOERR num
+isr_\num:
+    pushq $0
+    pushq $\num
+    jmp isr_common
+.endm
+
+.macro ISR_ERR num
+isr_\num:
+    pushq $\num
+    jmp isr_common
+.endm
+
+ISR_NOERR 0
+ISR_NOERR 1
+ISR_NOERR 2
+ISR_NOERR 3
+ISR_NOERR 4
+ISR_NOERR 5
+ISR_NOERR 6
+ISR_NOERR 7
+ISR_ERR   8
+ISR_NOERR 9
+ISR_ERR   10
+ISR_ERR   11
+ISR_ERR   12
+ISR_ERR   13
+ISR_ERR   14
+ISR_NOERR 15
+ISR_NOERR 16
+ISR_ERR   17
+ISR_NOERR 18
+ISR_NOERR 19
+ISR_NOERR 20
+ISR_ERR   21
+ISR_NOERR 22
+ISR_NOERR 23
+ISR_NOERR 24
+ISR_NOERR 25
+ISR_NOERR 26
+ISR_NOERR 27
+ISR_NOERR 28
+ISR_ERR   29
+ISR_ERR   30
+ISR_NOERR 31
+
+.align 8
+isr_table:
+    .quad isr_0, isr_1, isr_2, isr_3, isr_4, isr_5, isr_6, isr_7
+    .quad isr_8, isr_9, isr_10, isr_11, isr_12, isr_13, isr_14, isr_15
+    .quad isr_16, isr_17, isr_18, isr_19, isr_20, isr_21, isr_22, isr_23
+    .quad isr_24, isr_25, isr_26, isr_27, isr_28, isr_29, isr_30, isr_31
+
+idt64_desc:
+    .word (32 * 16 - 1)
+    .quad 0x0900
 "#;
 
 const AERO_OS_GUI_LINKER_SCRIPT: &str = r#"

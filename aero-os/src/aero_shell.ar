@@ -16,6 +16,7 @@ module net = connect("net.ar")
 module audio = connect("audio.ar")
 module aeroc = connect("aeroc.ar")
 module gfx = connect("gfx.ar")
+module panic = connect("panic.ar")
 
 const STATE_BOOT_TSC: uint64  = 0x100010
 const STATE_CMD_COUNT: uint64 = 0x100028
@@ -374,13 +375,14 @@ fn eval_slice(s: uint64, e: uint64) -> int64 {
 }
 
 fn cmd_help() {
-    term_set_col(COL_CYAN); term_println("=== AERO-OS v0.3 Komutlar ===")
+    term_set_col(COL_CYAN); term_println("=== AERO-OS v0.5 HD Komutlar ===")
     term_set_col(COL_YELLOW)
     term_println("[DERLE] compile <a.ar> <b.aex> | exec <b.aex> | run <a.ar>")
     term_set_col(COL_GREEN)
     term_println("[AG]    net | download http://info.cern.ch/ sayfa.html")
     term_set_col(COL_WHITE)
     term_println("[AERO]  print(\"..\") | set x=10 | vars | is 2*2=4 | loop 5 print(i)")
+    term_println("[GUC]   reboot | shutdown | bsod [1..8] | crash hw (gercek CPU BSOD)")
     term_println("[OS]    ls | cat | write | rm | play | stop | mem | sysinfo | keymap")
 }
 
@@ -474,7 +476,7 @@ fn exec_inner(start: uint64, end: uint64, depth: int32) {
         return
     }
     if buf_eq_lit(s, e - s, "sysinfo") || buf_eq_lit(s, e - s, "uname") {
-        term_set_col(COL_CYAN); term_println("AERO-OS v0.3 | x86_64 | 100% AERO | 8 MB Eco | Native AEX1")
+        term_set_col(COL_CYAN); term_println("AERO-OS v0.5 HD | x86_64 | 100% AERO | IDT BSOD | ACPI Power | E1000")
         term_set_col(COL_WHITE); cmd_net_info(); return
     }
     if buf_eq_lit(s, e - s, "ls") || buf_eq_lit(s, e - s, "dir") {
@@ -504,8 +506,25 @@ fn exec_inner(start: uint64, end: uint64, depth: int32) {
         }
         return
     }
-    if buf_eq_lit(s, e - s, "reboot") { cpu.reboot(); return }
-    if buf_eq_lit(s, e - s, "halt") { cpu.cli(); while true { cpu.hlt() } }
+    if buf_eq_lit(s, e - s, "reboot") || buf_eq_lit(s, e - s, "restart") { panic.os_restart(); return }
+    if buf_eq_lit(s, e - s, "shutdown") || buf_eq_lit(s, e - s, "poweroff") || buf_eq_lit(s, e - s, "halt") { panic.os_shutdown(); return }
+    if buf_eq_lit(s, e - s, "crash hw") || buf_eq_lit(s, e - s, "bsod hw") {
+        // Executes real x86_64 UD2 instruction -> hardware IDT catches #UD and shows BSOD!
+        cpu.ud2()
+        return
+    }
+    if buf_eq_lit(s, e - s, "bsod") || buf_eq_lit(s, e - s, "crash") {
+        panic.os_bsod(0x00000008, 0, 0x00008400, 0)
+        return
+    }
+    if match_keyword(s, e, "bsod") || match_keyword(s, e, "crash") {
+        set kwc: uint64 = peek8(s) == 98 ? 4 : 5
+        set cp1: uint64 = skip_ws(s + kwc, e)
+        set code_v: int64 = eval_slice(cp1, e)
+        if ev_err() != 0 || code_v < 1 || code_v > 10 { code_v = 8 }
+        panic.os_bsod(code_v as uint32, 0xDEAD, 0x00008400, 0)
+        return
+    }
 
     // compile <src.ar> <out.aex>
     if match_keyword(s, e, "compile") || match_keyword(s, e, "aeroc") {

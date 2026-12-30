@@ -11,6 +11,8 @@
 use cpu
 module memory = connect("memory.ar")
 module gfx = connect("gfx.ar")
+module icons = connect("icons.ar")
+module panic = connect("panic.ar")
 module mascot = connect("mascot.ar")
 module input = connect("input.ar")
 module ramfs = connect("ramfs.ar")
@@ -48,6 +50,8 @@ const FF_DL_BYTES: uint64   = 0x150208
 const FF_DL_STATUS: uint64  = 0x150210
 const FF_LINK_CNT: uint64   = 0x150220
 const FF_LINKS_BASE: uint64 = 0x150300
+const FF_DL_CNT: uint64     = 0x1507F0
+const FF_DL_LOG: uint64     = 0x150800 // 8 slots x 48B: [0..4]=bytes(u32), [4]=nlen(u8), [8..38]=name
 const FF_HTTP_BODY: uint64  = 0x151000
 const FF_HTTP_LEN: uint64   = 0x150230
 
@@ -127,31 +131,94 @@ fn ff_navigate_buf(ptr: uint64, len: uint64) {
     if buf_eq_lit(ptr, clen, "about:network") { poke8(a + 1, 2); return }
     if buf_eq_lit(ptr, clen, "about:firefox") { poke8(a + 1, 3); return }
 
-    if buf_sw(ptr, clen, "http://") {
-        set got: int64 = net.net_http_get(ptr, clen, FF_HTTP_BODY, 3900)
-        if got > 0 { poke64(FF_HTTP_LEN, got as uint64); poke8(a + 1, 20) }
-        else { poke64(FF_HTTP_LEN, 0); poke8(a + 1, 21) }
-        return
-    }
+    // Check RAMFS local file first if file:// or matching local file
     set fp: uint64 = ptr; set fl: uint64 = clen
     if buf_sw(ptr, clen, "file://") { fp = ptr + 7; fl = clen - 7 }
     set idx: int64 = ramfs.fs_find_buf(fp, fl)
     if idx >= 0 { poke8(a + 1, 10); poke64(a + 112, idx as uint64); return }
+
+    // Auto-detect web URL (with or without leading "http://") -> live E1000 HTTP/1.0!
+    set has_dot: bool = false
+    set di: uint64 = 0
+    while di < clen { if peek8(ptr + di) == 46 { has_dot = true; break }; di = di + 1 }
+    if buf_sw(ptr, clen, "http://") || has_dot {
+        set got: int64 = net.net_http_get(ptr, clen, FF_HTTP_BODY, 11500)
+        if got > 0 { poke64(FF_HTTP_LEN, got as uint64); poke8(a + 1, 20) }
+        else { poke64(FF_HTTP_LEN, 0); poke8(a + 1, 21) }
+        return
+    }
     poke8(a + 1, 21)
+}
+
+fn ff_log_download(name_ptr: uint64, name_len: uint64, bytes: uint32) {
+    set cnt: uint64 = peek64(FF_DL_CNT)
+    set slot_idx: uint64 = cnt < 8 ? cnt : 7
+    if cnt >= 8 {
+        memory.kmemcpy(FF_DL_LOG, FF_DL_LOG + 48, 7 * 48)
+    } else {
+        poke64(FF_DL_CNT, cnt + 1)
+    }
+    set sl: uint64 = FF_DL_LOG + slot_idx * 48
+    set nl: uint64 = name_len > 28 ? 28 : name_len
+    poke32(sl, bytes)
+    poke8(sl + 4, nl as uint8)
+    memory.kmemcpy(sl + 8, name_ptr, nl)
+    poke8(sl + 8 + nl, 0)
 }
 
 fn ff_download_current() {
     set a: uint64 = ff_tab_addr(peek8(FF_CUR_TAB))
+    set uptr: uint64 = a + 16
     set ulen: uint64 = peek64(a + 4)
-    if buf_sw(a + 16, ulen, "http://") {
-        set got: int64 = net.net_http_get(a + 16, ulen, FF_HTTP_BODY, 3900)
-        if got > 0 {
-            set fn_dl: string = "indirilen.html"
-            set _ok: bool = ramfs.fs_write_buf(fn_dl as uint64, memory.kstrlen(fn_dl), FF_HTTP_BODY, got as uint64)
-            poke64(FF_DL_BYTES, got); poke8(FF_DL_STATUS, 1); return
+    set has_dot: bool = false
+    set di: uint64 = 0
+    while di < ulen { if peek8(uptr + di) == 46 { has_dot = true; break }; di = di + 1 }
+    if !buf_sw(uptr, ulen, "http://") && !has_dot {
+        poke8(FF_DL_STATUS, 2)
+        return
+    }
+
+    set got: int64 = net.net_http_get(uptr, ulen, FF_HTTP_BODY, 3990)
+    if got <= 0 {
+        poke8(FF_DL_STATUS, 2)
+        return
+    }
+
+    // Derive clean filename from URL path (e.g. http://host/dosya.ar -> dosya.ar, else dl_N.html)
+    set s: uint64 = uptr; set l: uint64 = ulen
+    if buf_sw(s, l, "http://") { s = s + 7; l = l - 7 }
+    set last_sl: uint64 = l
+    set k: uint64 = 0
+    while k < l { if peek8(s + k) == 47 { last_sl = k }; k = k + 1 }
+    set nb: uint64 = 0x101B40
+    set nlen: uint64 = 0
+    if last_sl < l && last_sl + 1 < l {
+        set seg_p: uint64 = s + last_sl + 1
+        set seg_l: uint64 = l - (last_sl + 1)
+        set ci: uint64 = 0
+        while ci < seg_l && nlen < 24 {
+            set ch: byte = peek8(seg_p + ci)
+            if ch == 63 || ch == 35 { break } // stop at '?' or '#'
+            if (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 46 || ch == 95 || ch == 45 {
+                poke8(nb + nlen, ch)
+                nlen = nlen + 1
+            }
+            ci = ci + 1
         }
     }
-    poke8(FF_DL_STATUS, 2)
+    if nlen < 3 {
+        // Build "web_N.html"
+        set idx_num: uint64 = peek64(FF_DL_CNT) + 1
+        poke8(nb + 0, 119); poke8(nb + 1, 101); poke8(nb + 2, 98); poke8(nb + 3, 95)
+        poke8(nb + 4, (48 + (idx_num % 10)) as byte)
+        poke8(nb + 5, 46); poke8(nb + 6, 104); poke8(nb + 7, 116); poke8(nb + 8, 109); poke8(nb + 9, 108)
+        nlen = 10
+    }
+    poke8(nb + nlen, 0)
+    set _ok: bool = ramfs.fs_write_buf(nb, nlen, FF_HTTP_BODY, got as uint64)
+    ff_log_download(nb, nlen, got as uint32)
+    poke64(FF_DL_BYTES, got as uint64)
+    poke8(FF_DL_STATUS, 1)
 }
 
 fn ff_add_link(x: int32, y: int32, w: int32, h: int32, hp: uint64, hl: uint64) {
@@ -266,37 +333,50 @@ fn draw_firefox_window(is_top: bool, mx: int32, my: int32) {
 
     set pid: uint8 = peek8(ta_cur + 1)
     if pid == 0 {
-        gfx.gfx_grad_v(vx, vy, vw, 78, 0x00FFF3E6, 0x00FCFEFF)
-        gfx.gfx_circle_glossy(vx + 40, vy + 38, 24, 0x00FF9622, 0x00D03408)
-        gfx.gfx_circle_glossy(vx + 42, vy + 38, 13, 0x004AD0FF, 0x000A58B8)
-        gfx.gfx_draw_bold(vx + 80, vy + 18, "Firefox Aero — AERO-OS Yerli Web Tarayıcısı", 0x00C84808)
-        gfx.gfx_draw_text(vx + 80, vy + 42, "Intel PRO/1000 (E1000) TCP/IP + DNS + Canlı HTTP/1.0 Motoru", 0x00185080)
+        gfx.gfx_grad_v(vx, vy, vw, 82, 0x00FFF3E6, 0x00FCFEFF)
+        icons.icon_firefox(vx + 42, vy + 40, 26)
+        gfx.gfx_draw_bold(vx + 82, vy + 18, "Firefox — AERO-OS Yerli Web Tarayıcısı", 0x00C84808)
+        gfx.gfx_draw_text(vx + 82, vy + 42, "Otomatik Intel E1000 Ağ • TCP/IP + DNS + Canlı HTTP & Dosya İndirme", 0x00185080)
 
-        set ly: int32 = vy + 90
+        set ly: int32 = vy + 92
         gfx.gfx_draw_bold(vx + 22, ly, "Canlı İnternet (HTTP) ve Yerel Sayfalar:", 0x000A2C46)
         ly = ly + 28
         ly = ff_draw_link(vx + 30, ly, "http://info.cern.ch/  —  Dünyanın İlk Web Sitesi (Canlı HTTP)", "http://info.cern.ch/")
         ly = ff_draw_link(vx + 30, ly, "http://example.com/  —  Örnek Web Sayfası (Canlı HTTP)", "http://example.com/")
+        ly = ff_draw_link(vx + 30, ly, "http://httpforever.com/  —  Düz HTTP Test Sayfası", "http://httpforever.com/")
         ly = ff_draw_link(vx + 30, ly, "file://index.html  —  RAMFS Yerel Web Sayfası", "file://index.html")
         ly = ff_draw_link(vx + 30, ly, "about:downloads  —  İndirme Yöneticisi (RAMFS)", "about:downloads")
-        ly = ff_draw_link(vx + 30, ly, "about:network  —  Intel E1000 Ağ ve İnternet Durumu", "about:network")
 
-        gfx.gfx_fill_rect(vx + 20, ly + 14, vw - 40, 62, 0x00EEF9FF)
-        gfx.gfx_rect_outline(vx + 20, ly + 14, vw - 40, 62, 0x0088CCF4)
+        gfx.gfx_rounded_rect(vx + 20, ly + 10, vw - 40, 62, 8, 0x00EEF9FF)
         set onl: bool = net.net_is_online()
-        gfx.gfx_draw_bold(vx + 32, ly + 24, onl ? "Ağ Durumu: Intel E1000 BAĞLI — Canlı HTTP Siteleri Açılabilir!" : "Ağ Durumu: Çevrimdışı (Sağ alttaki 'Ağ'dan yenile veya E1000 aç)", onl ? 0x00107A24 : 0x00B84210)
-        gfx.gfx_draw_text(vx + 32, ly + 48, peek8(FF_DL_STATUS) == 1 ? "Son indirme: indirilen.html başarıyla RAMFS'e kaydedildi!" : "Not: Şu an düz HTTP desteklenir (HTTPS/TLS sonraki sürümde).", 0x001E384E)
+        gfx.gfx_draw_bold(vx + 32, ly + 20, onl ? "İnternet: OTOMATİK BAĞLI (E1000 NAT) — Ek Ayar Gerekmez!" : "Ağ: Intel E1000 NAT bağlantısı bekleniyor (otomatik bağlanıyor)...", onl ? 0x00107A24 : 0x00B84210)
+        gfx.gfx_draw_text(vx + 32, ly + 44, peek64(FF_DL_CNT) > 0 ? "İndirilen dosyalar RAMFS'e kaydedildi — 'İndirilenler' sekmesinden açabilirsin!" : "İpucu: Bir site açıp yeşil 'İndir' düğmesine basarak RAMFS'e kaydedebilirsin.", 0x001E384E)
     } else if pid == 1 {
-        gfx.gfx_draw_bold(vx + 22, vy + 18, "İndirme Yöneticisi (RAMFS)", 0x00C84808)
+        gfx.gfx_draw_bold(vx + 22, vy + 18, "Firefox İndirme Yöneticisi (RAMFS)", 0x00C84808)
         gfx.gfx_fill_rect(vx + 22, vy + 40, vw - 44, 2, 0x00FFA448)
-        if peek8(FF_DL_STATUS) == 1 {
-            gfx.gfx_draw_text(vx + 22, vy + 58, "Tamamlandı: indirilen.html (", 0x00107A24)
-            set e1: int32 = gfx.gfx_draw_uint(vx + 22 + gfx.gfx_text_width("Tamamlandı: indirilen.html ("), vy + 58, peek64(FF_DL_BYTES) as uint64, 0x00107A24)
-            gfx.gfx_draw_text(e1, vy + 58, " bayt) — Dosya Gezgininde görebilirsin!", 0x00107A24)
+        set dcnt: uint64 = peek64(FF_DL_CNT)
+        if dcnt == 0 {
+            gfx.gfx_draw_text(vx + 22, vy + 58, "Henüz indirilen dosya yok. Bir sayfa açıp sağ üstteki yeşil 'İndir' düğmesine bas!", 0x001E364A)
+            set _u: int32 = ff_draw_link(vx + 22, vy + 104, "< Ana Sayfaya Dön", "about:home")
         } else {
-            gfx.gfx_draw_text(vx + 22, vy + 58, "Henüz indirme yok. Bir http:// sayfasını açıp yukarıdaki 'İndir' düğmesine bas!", 0x001E364A)
+            set dly: int32 = vy + 54
+            set di: uint64 = 0
+            while di < dcnt && dly + 28 < vy + vh - 36 {
+                set sl: uint64 = FF_DL_LOG + di * 48
+                set nl: uint64 = peek8(sl + 4) as uint64
+                set dbytes: uint64 = peek32(sl) as uint64
+                gfx.gfx_rounded_rect(vx + 20, dly, vw - 44, 28, 6, 0x00EEF8FF)
+                icons.icon_mini_file(vx + 28, dly + 4, 2)
+                set nx: int32 = gfx.gfx_draw_buf(vx + 52, dly + 6, sl + 8, nl, 0x000A54B8)
+                gfx.gfx_draw_text(nx + 12, dly + 6, "(", 0x00466680)
+                set bx2: int32 = gfx.gfx_draw_uint(nx + 18, dly + 6, dbytes, 0x00107A24)
+                gfx.gfx_draw_text(bx2 + 2, dly + 6, " bayt) — Açmak için tıkla", 0x00107A24)
+                ff_add_link(vx + 20, dly, vw - 44, 28, sl + 8, nl)
+                dly = dly + 34
+                di = di + 1
+            }
+            set _u1: int32 = ff_draw_link(vx + 22, dly + 10, "< Ana Sayfaya Dön", "about:home")
         }
-        set _u: int32 = ff_draw_link(vx + 22, vy + 104, "< Ana Sayfaya Dön", "about:home")
     } else if pid == 2 {
         gfx.gfx_draw_bold(vx + 22, vy + 18, "Ağ ve İnternet Durumu (PCI Intel E1000)", 0x000B58A0)
         gfx.gfx_fill_rect(vx + 22, vy + 40, vw - 44, 2, 0x0074C8FF)
@@ -341,8 +421,7 @@ fn draw_explorer_window(is_top: bool, mx: int32, my: int32) {
             if is_s { gfx.gfx_grad_v(lx + 3, ry, lw - 6, 26, 0x0048B8FF, 0x00187AD0) }
             else if pt_in(mx, my, lx + 3, ry, lw - 6, 26) { gfx.gfx_fill_rect(lx + 3, ry, lw - 6, 26, 0x00DDF2FF) }
             set k: uint8 = ramfs.fs_slot_kind(i)
-            set bc: uint32 = k == 4 ? 0x0016B828 : (k == 1 ? 0x001698D8 : (k == 2 ? 0x00FF7E18 : (k == 5 ? 0x00C838C8 : 0x00D89818)))
-            gfx.gfx_fill_rect(lx + 8, ry + 6, 14, 14, bc)
+            icons.icon_mini_file(lx + 8, ry + 3, k)
             set _dn: int32 = gfx.gfx_draw_buf(lx + 30, ry + 5, ramfs.fs_slot_name_ptr(i), ramfs.fs_slot_name_len(i), is_s ? 0x00FFFFFF : 0x000A2840)
             ry = ry + 28
         }
@@ -476,27 +555,20 @@ fn draw_studio_window(is_top: bool, mx: int32, my: int32) {
 fn draw_icon(x: int32, y: int32, kind: int32, l1: string, l2: string, hov: bool) {
     if hov { gfx.gfx_glass_panel(x - 6, y - 4, 102, 86, 0x0030B8FF, 100) }
     if kind == 0 {
-        gfx.gfx_circle_glossy(x + 45, y + 24, 22, 0x00FF9622, 0x00CC3408)
-        gfx.gfx_circle_glossy(x + 47, y + 24, 12, 0x004AD0FF, 0x000A58B8)
+        icons.icon_firefox(x + 45, y + 25, 22)
     } else if kind == 1 {
-        gfx.gfx_fill_rect(x + 22, y + 8, 20, 7, 0x00F4C838)
-        gfx.gfx_grad_v(x + 20, y + 14, 50, 32, 0x00FFE468, 0x00D89818)
-        gfx.gfx_rect_outline(x + 20, y + 14, 50, 32, 0x008A5A08)
-        gfx.gfx_alpha_rect(x + 21, y + 15, 48, 12, 0x00FFFFFF, 90)
+        icons.icon_folder(x, y)
     } else if kind == 2 {
-        gfx.gfx_glass_panel(x + 20, y + 10, 50, 36, 0x00082032, 230)
-        gfx.gfx_draw_bold(x + 30, y + 20, ">_", 0x0066FF88)
+        icons.icon_terminal(x, y)
     } else if kind == 3 {
-        gfx.gfx_circle_glossy(x + 45, y + 24, 22, 0x0048F078, 0x000E7C98)
-        gfx.gfx_draw_bold(x + 31, y + 16, "MP3", 0x00FFFFFF)
+        icons.icon_player(x + 45, y + 25)
     } else {
-        gfx.gfx_glass_panel(x + 20, y + 8, 50, 38, 0x001058A8, 230)
-        gfx.gfx_draw_bold(x + 28, y + 19, ".AR", 0x0080FF98)
+        icons.icon_studio(x, y)
     }
-    // Soft translucent dark glass pill behind icon text so it is 100% readable on bright sky/sun!
-    gfx.gfx_alpha_rect(x - 2, y + 50, 94, 32, 0x00061A2C, 125)
+    // Soft rounded translucent dark glass pill behind icon text (ZERO blocky rectangle!)
+    gfx.gfx_alpha_rect(x, y + 51, 90, 30, 0x00061A2C, 128)
     set w1: int32 = gfx.gfx_text_width(l1)
-    gfx.gfx_draw_text(x + 45 - w1 / 2, y + 50, l1, 0x00FFFFFF)
+    gfx.gfx_draw_text(x + 45 - w1 / 2, y + 51, l1, 0x00FFFFFF)
     set w2: int32 = gfx.gfx_text_width(l2)
     gfx.gfx_draw_text(x + 45 - w2 / 2, y + 66, l2, 0x00D8F6FF)
 }
@@ -563,9 +635,9 @@ fn draw_taskbar_and_popups(mx: int32, my: int32) {
         gfx.gfx_grad_v(sx + 3, sy + 3, 284, 72, 0x0024A8F0, 0x000E5C9E)
         mascot.mascot_draw(sx + 12, sy + 10, true) // Crisp 44x56 buddy avatar!
         set _u: int32 = gfx.gfx_draw_buf(sx + 66, sy + 18, wizard.prof_uname_ptr(), wizard.prof_uname_len(), 0x00FFFFFF)
-        gfx.gfx_draw_text(sx + 66, sy + 40, "AERO-OS v0.4 HD", 0x00A8FF98)
+        gfx.gfx_draw_text(sx + 66, sy + 40, "AERO-OS v0.5 HD", 0x00A8FF98)
 
-        gfx.gfx_aero_button(sx + 16, sy + 86, 258, 34, 0x00FF8E20, 0x00C24808, "Firefox Aero Tarayıcı", pt_in(mx, my, sx + 16, sy + 86, 258, 34))
+        gfx.gfx_aero_button(sx + 16, sy + 86, 258, 34, 0x00FF8E20, 0x00C24808, "Firefox Tarayıcı", pt_in(mx, my, sx + 16, sy + 86, 258, 34))
         gfx.gfx_aero_button(sx + 16, sy + 126, 258, 34, 0x00E4A828, 0x00A46C10, "Dosya Gezgini", pt_in(mx, my, sx + 16, sy + 126, 258, 34))
         gfx.gfx_aero_button(sx + 16, sy + 166, 258, 34, 0x00208060, 0x00104E38, "Komut İstemi (AERO)", pt_in(mx, my, sx + 16, sy + 166, 258, 34))
         gfx.gfx_aero_button(sx + 16, sy + 206, 258, 34, 0x0024B868, 0x00107040, "MP3 / Müzik Çalar", pt_in(mx, my, sx + 16, sy + 206, 258, 34))
@@ -573,7 +645,10 @@ fn draw_taskbar_and_popups(mx: int32, my: int32) {
 
         gfx.gfx_fill_rect(sx + 16, sy + 290, 258, 1, 0x0058A8D8)
         if wizard.prof_has_pass() {
-            gfx.gfx_aero_button(sx + 16, sy + 298, 258, 30, 0x003088C8, 0x00184C84, "Ekranı Kilitle", pt_in(mx, my, sx + 16, sy + 298, 258, 30))
+            gfx.gfx_aero_button(sx + 16, sy + 298, 126, 30, 0x003088C8, 0x00184C84, "Kilitle", pt_in(mx, my, sx + 16, sy + 298, 126, 30))
+            gfx.gfx_aero_button(sx + 148, sy + 298, 126, 30, 0x000E54B4, 0x00083070, "BSOD Testi", pt_in(mx, my, sx + 148, sy + 298, 126, 30))
+        } else {
+            gfx.gfx_aero_button(sx + 16, sy + 298, 258, 30, 0x000E54B4, 0x00083070, "BSOD Hata Ekranı Testi", pt_in(mx, my, sx + 16, sy + 298, 258, 30))
         }
         gfx.gfx_aero_button(sx + 16, sy + 338, 126, 34, 0x00D88424, 0x00964E10, "Yeniden Başlat", pt_in(mx, my, sx + 16, sy + 338, 126, 34))
         gfx.gfx_aero_button(sx + 148, sy + 338, 126, 34, 0x00D83838, 0x00901818, "Kapat", pt_in(mx, my, sx + 148, sy + 338, 126, 34))
@@ -751,15 +826,20 @@ fn handle_desktop_click(mx: int32, my: int32) {
             if pt_in(mx, my, sx + 16, sy + 166, 258, 34) { open_app(WIN_TERM); return }
             if pt_in(mx, my, sx + 16, sy + 206, 258, 34) { open_app(WIN_PLAYER); return }
             if pt_in(mx, my, sx + 16, sy + 246, 258, 34) { open_app(WIN_STUDIO); return }
-            if wizard.prof_has_pass() && pt_in(mx, my, sx + 16, sy + 298, 258, 30) {
-                poke8(DT_START_OPEN, 0); wizard.wizard_lock_screen(); return
+            if wizard.prof_has_pass() {
+                if pt_in(mx, my, sx + 16, sy + 298, 126, 30) {
+                    poke8(DT_START_OPEN, 0); wizard.wizard_lock_screen(); return
+                }
+                if pt_in(mx, my, sx + 148, sy + 298, 126, 30) {
+                    poke8(DT_START_OPEN, 0); panic.os_bsod(0x00000008, 0xAE05, 0x00008400, 0); return
+                }
+            } else {
+                if pt_in(mx, my, sx + 16, sy + 298, 258, 30) {
+                    poke8(DT_START_OPEN, 0); panic.os_bsod(0x00000008, 0xAE05, 0x00008400, 0); return
+                }
             }
-            if pt_in(mx, my, sx + 16, sy + 338, 126, 34) { cpu.reboot(); return }
-            if pt_in(mx, my, sx + 148, sy + 338, 126, 34) {
-                audio.audio_stop(); gfx.gfx_fill_rect(0, 0, sw, sh, 0x00041220)
-                gfx.gfx_draw_bold((sw - 180) / 2, sh / 2 - 10, "AERO-OS Güvenle Kapatıldı", 0x0088E8FF)
-                gfx.gfx_present(); cpu.cli(); while true { cpu.hlt() }
-            }
+            if pt_in(mx, my, sx + 16, sy + 338, 126, 34) { panic.os_restart(); return }
+            if pt_in(mx, my, sx + 148, sy + 338, 126, 34) { panic.os_shutdown(); return }
             return
         }
         poke8(DT_START_OPEN, 0)
@@ -857,8 +937,10 @@ export fn desktop_run() {
     poke32(DT_EXP_SEL, 0); poke32(DT_NEW_CNT, 0); poke64(TERM_IN_LEN, 0)
 
     memory.kmemset(FF_TABS_BASE, 0, 512)
+    memory.kmemset(FF_DL_LOG, 0, 384)
+    poke64(FF_DL_CNT, 0)
     ff_init_tab(0, "about:home", 0)
-    ff_init_tab(1, "about:network", 2)
+    ff_init_tab(1, "about:downloads", 1)
     poke8(FF_CUR_TAB, 0); poke8(FF_URL_FOC, 0); poke8(FF_DL_STATUS, 0)
 
     set demo: string = "print(\"Merhaba Native AEX1 x86_64!\")\nset a = 15\nset b = 27\nset sonuc = a + b\nprint(sonuc)\nis sonuc = 42\nloop 4 print(i)"

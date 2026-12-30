@@ -1,0 +1,226 @@
+// ============================================================================
+// AERO-OS v0.5 HD — Power Management (ACPI Shutdown / Reboot) & BSOD Panic
+// Real x86_64 Hardware Exception Trap + Structured AERO_STOP Error Codes
+// ============================================================================
+
+use cpu, serial, ps2
+module gfx = connect("gfx.ar")
+module icons = connect("icons.ar")
+module audio = connect("audio.ar")
+module memory = connect("memory.ar")
+module net = connect("net.ar")
+
+// Structured AERO-OS Stop Error Codes
+const ERR_DIV_BY_ZERO: uint32    = 0x00000001
+const ERR_INVALID_OP: uint32     = 0x00000002
+const ERR_DOUBLE_FAULT: uint32   = 0x00000003
+const ERR_GP_FAULT: uint32       = 0x00000004
+const ERR_PAGE_FAULT: uint32     = 0x00000005
+const ERR_NULL_DEREF: uint32     = 0x00000006
+const ERR_OUT_OF_MEM: uint32     = 0x00000007
+const ERR_MANUAL_CRASH: uint32   = 0x00000008
+const ERR_NET_HW_FAULT: uint32   = 0x00000009
+const ERR_FS_CORRUPT: uint32     = 0x0000000A
+
+fn busy_wait(cycles: uint64) {
+    set start: uint64 = cpu.rdtsc()
+    while cpu.rdtsc() - start < cycles {
+        cpu.pause()
+    }
+}
+
+fn error_name(code: uint32) -> string {
+    if code == ERR_DIV_BY_ZERO  { return "AERO_STOP_DIVIDE_BY_ZERO (#DE)" }
+    if code == ERR_INVALID_OP   { return "AERO_STOP_INVALID_OPCODE (#UD)" }
+    if code == ERR_DOUBLE_FAULT { return "AERO_STOP_DOUBLE_FAULT (#DF)" }
+    if code == ERR_GP_FAULT     { return "AERO_STOP_GENERAL_PROTECTION (#GP)" }
+    if code == ERR_PAGE_FAULT   { return "AERO_STOP_PAGE_FAULT (#PF)" }
+    if code == ERR_NULL_DEREF   { return "AERO_STOP_NULL_POINTER_DEREF" }
+    if code == ERR_OUT_OF_MEM   { return "AERO_STOP_OUT_OF_MEMORY" }
+    if code == ERR_MANUAL_CRASH { return "AERO_STOP_MANUALLY_INITIATED_CRASH" }
+    if code == ERR_NET_HW_FAULT { return "AERO_STOP_E1000_NETWORK_FAULT" }
+    if code == ERR_FS_CORRUPT   { return "AERO_STOP_RAMFS_CORRUPTION" }
+    return "AERO_STOP_UNKNOWN_KERNEL_EXCEPTION"
+}
+
+fn error_detail(code: uint32) -> string {
+    if code == ERR_DIV_BY_ZERO  { return "Islemci sifira bolme islemi yakaladi. Cekirdek veri kaybini onlemek icin durduruldu." }
+    if code == ERR_INVALID_OP   { return "Gecersiz veya tanimlanmamis x86_64 makine kodu komutu (UD2 / #UD) yurutuldu." }
+    if code == ERR_DOUBLE_FAULT { return "Cift hata (#DF) olustu: istisna isleyici sirasinda kritik yigin/donanim hatasi." }
+    if code == ERR_GP_FAULT     { return "Genel koruma hatasi (#GP): yetkisiz segment veya bellek erisimi engellendi." }
+    if code == ERR_PAGE_FAULT   { return "Sayfa hatasi (#PF): haritalanmamis sanal bellek adresine (CR2) erisim denendi." }
+    if code == ERR_NULL_DEREF   { return "Bos isaretci (0x0) okuma/yazma girisimi cekirdek korumasi tarafindan yakalandi." }
+    if code == ERR_OUT_OF_MEM   { return "Sistem bellegi (RAM) ayrilan siniri asti ve yeni tahsis yapilamadi." }
+    if code == ERR_MANUAL_CRASH { return "Kullanici tarafindan test amacli cekirdek panigi (BSOD) tetiklendi." }
+    if code == ERR_NET_HW_FAULT { return "Intel E1000 ag denetleyicisi MMIO yanit vermedi veya kritik hata bildirdi." }
+    if code == ERR_FS_CORRUPT   { return "RAMFS dosya tablosunda tutarsizlik saptandi." }
+    return "Beklenmeyen bir donanim veya cekirdek istisnasi meydana geldi."
+}
+
+// Clean Frutiger Aero Restart Screen -> Real Hardware Reboot
+export fn os_restart() {
+    audio.audio_stop()
+    serial.println("[POWER] AERO-OS restarting via hardware reset...")
+    if gfx.gfx_ok() {
+        set sw: int32 = gfx.gfx_w()
+        set sh: int32 = gfx.gfx_h()
+        gfx.gfx_grad_v(0, 0, sw, sh, 0x000A3C6E, 0x00041428)
+        set px: int32 = (sw - 420) / 2
+        set py: int32 = (sh - 170) / 2
+        gfx.gfx_glass_panel(px, py, 420, 170, 0x000E4C80, 215)
+        gfx.gfx_circle_glossy(sw / 2, py + 46, 22, 0x0044D4FF, 0x000C66B8)
+        gfx.gfx_ring(sw / 2, py + 46, 15, 11, 0x00FFFFFF)
+        set t1: string = "AERO-OS Yeniden Başlatılıyor..."
+        gfx.gfx_draw_bold((sw - gfx.gfx_text_width(t1)) / 2, py + 86, t1, 0x00FFFFFF)
+        set t2: string = "Donanım önbellekleri temizleniyor ve sistem sıfırlanıyor."
+        gfx.gfx_draw_text((sw - gfx.gfx_text_width(t2)) / 2, py + 114, t2, 0x00A8E4FF)
+        gfx.gfx_rounded_rect(px + 50, py + 142, 320, 8, 4, 0x00082640)
+        gfx.gfx_rounded_grad(px + 50, py + 142, 240, 8, 4, 0x0048F488, 0x0018B8E8)
+        gfx.gfx_present()
+        busy_wait(800000000)
+    }
+    cpu.reboot()
+    cpu.cli()
+    while true { cpu.hlt() }
+}
+
+// Clean Frutiger Aero Shutdown Screen -> Real ACPI Power-Off!
+export fn os_shutdown() {
+    audio.audio_stop()
+    serial.println("[POWER] AERO-OS shutting down via ACPI PM1a_CNT...")
+    if gfx.gfx_ok() {
+        set sw: int32 = gfx.gfx_w()
+        set sh: int32 = gfx.gfx_h()
+        gfx.gfx_grad_v(0, 0, sw, sh, 0x000A2E52, 0x00030C18)
+        set px: int32 = (sw - 420) / 2
+        set py: int32 = (sh - 170) / 2
+        gfx.gfx_glass_panel(px, py, 420, 170, 0x000B3860, 220)
+        gfx.gfx_circle_glossy(sw / 2, py + 46, 22, 0x00F04848, 0x00961414)
+        icons.icon_power(sw / 2, py + 46, 12, 0x00FFFFFF)
+        set t1: string = "AERO-OS Güvenle Kapatılıyor..."
+        gfx.gfx_draw_bold((sw - gfx.gfx_text_width(t1)) / 2, py + 86, t1, 0x00FFFFFF)
+        set t2: string = "ACPI güç kapatma sinyali gönderiliyor (VirtualBox / QEMU)."
+        gfx.gfx_draw_text((sw - gfx.gfx_text_width(t2)) / 2, py + 114, t2, 0x00B8DCF0)
+        gfx.gfx_rounded_rect(px + 50, py + 142, 320, 8, 4, 0x00082640)
+        gfx.gfx_rounded_grad(px + 50, py + 142, 320, 8, 4, 0x00FF7848, 0x00E02828)
+        gfx.gfx_present()
+        busy_wait(700000000)
+    }
+    cpu.shutdown()
+    // Fallback if hypervisor ignores ACPI ports
+    if gfx.gfx_ok() {
+        set sw2: int32 = gfx.gfx_w()
+        set sh2: int32 = gfx.gfx_h()
+        gfx.gfx_fill_rect(0, 0, sw2, sh2, 0x00020810)
+        set msg: string = "AERO-OS Güvenle Kapatıldı — Gücü kapatabilirsiniz."
+        gfx.gfx_draw_bold((sw2 - gfx.gfx_text_width(msg)) / 2, sh2 / 2 - 8, msg, 0x0088D8FF)
+        gfx.gfx_present()
+    }
+    cpu.cli()
+    while true { cpu.hlt() }
+}
+
+// ============================================================================
+// AERO-OS KERNEL PANIC / BLUE SCREEN OF DEATH (BSOD) + ERROR CODES + RECOVERY
+// ============================================================================
+
+export fn os_bsod(stop_code: uint32, err_bits: uint64, rip: uint64, cr2: uint64) {
+    cpu.cli()
+    audio.audio_stop()
+    serial.println("====================================================")
+    serial.println("AERO-OS KERNEL PANIC (BSOD)")
+    serial.println(error_name(stop_code))
+    serial.println(error_detail(stop_code))
+    serial.println("====================================================")
+
+    if gfx.gfx_ok() {
+        set sw: int32 = gfx.gfx_w()
+        set sh: int32 = gfx.gfx_h()
+
+        // Signature Deep Cobalt AERO-OS BSOD Gradient
+        gfx.gfx_grad_v(0, 0, sw, sh, 0x000056B3, 0x00002B66)
+
+        set lx: int32 = sw >= 900 ? 86 : 44
+        set top: int32 = sh >= 650 ? 64 : 34
+
+        // Smooth anti-aliased sad stop emblem
+        icons.icon_bsod_face(lx + 40, top + 40)
+
+        gfx.gfx_draw_bold(lx + 98, top + 14, "AERO-OS beklenmeyen bir çekirdek hatasıyla karşılaştı", 0x00FFFFFF)
+        gfx.gfx_draw_text(lx + 98, top + 42, "Sisteminizi korumak için çalışma durduruldu ve hata dökümü oluşturuldu.", 0x00C8E6FF)
+        gfx.gfx_draw_text(lx + 98, top + 64, error_detail(stop_code), 0x00FFE488)
+
+        // Stop Code Pill Banner
+        set by: int32 = top + 104
+        gfx.gfx_rounded_rect(lx, by, sw - lx * 2, 46, 8, 0x0000387A)
+        gfx.gfx_fill_rect(lx, by + 44, sw - lx * 2, 2, 0x0048A8FF)
+        gfx.gfx_draw_bold(lx + 18, by + 14, "DURDURMA KODU: ", 0x0088D4FF)
+        set sx1: int32 = gfx.gfx_draw_hex32(lx + 18 + gfx.gfx_text_width("DURDURMA KODU: "), by + 14, stop_code, 0x00FFFFFF)
+        gfx.gfx_draw_text(sx1 + 16, by + 14, error_name(stop_code), 0x00FFE066)
+
+        // Technical Hardware & Register Dump Glass Card
+        set dy: int32 = by + 64
+        set dw: int32 = sw - lx * 2
+        gfx.gfx_rounded_rect(lx, dy, dw, 198, 10, 0x0000224E)
+        gfx.gfx_draw_bold(lx + 20, dy + 14, "TEKNİK ÇEKİRDEK DÖKÜMÜ (x86_64 LONG MODE)", 0x0078C8FF)
+        gfx.gfx_fill_rect(lx + 20, dy + 36, dw - 40, 1, 0x002464A8)
+
+        gfx.gfx_draw_text(lx + 20, dy + 50, "RIP (Hata Adresi) :", 0x00A8D8FF)
+        set _r1: int32 = gfx.gfx_draw_hex64(lx + 190, dy + 50, rip, 0x00FFFFFF)
+
+        gfx.gfx_draw_text(lx + 20, dy + 74, "CR2 (Sayfa Adresi):", 0x00A8D8FF)
+        set _r2: int32 = gfx.gfx_draw_hex64(lx + 190, dy + 74, cr2, 0x00FFFFFF)
+
+        gfx.gfx_draw_text(lx + 20, dy + 98, "CR0 / CR3         :", 0x00A8D8FF)
+        set r3: int32 = gfx.gfx_draw_hex64(lx + 190, dy + 98, cpu.read_cr0(), 0x00D8F0FF)
+        gfx.gfx_draw_text(r3 + 12, dy + 98, "/", 0x0078B8E8)
+        set _r4: int32 = gfx.gfx_draw_hex64(r3 + 26, dy + 98, cpu.read_cr3(), 0x00D8F0FF)
+
+        gfx.gfx_draw_text(lx + 20, dy + 122, "ERR / RDTSC       :", 0x00A8D8FF)
+        set r5: int32 = gfx.gfx_draw_hex64(lx + 190, dy + 122, err_bits, 0x00D8F0FF)
+        gfx.gfx_draw_text(r5 + 12, dy + 122, "/", 0x0078B8E8)
+        set _r6: int32 = gfx.gfx_draw_hex64(r5 + 26, dy + 122, cpu.rdtsc(), 0x00D8F0FF)
+
+        gfx.gfx_draw_text(lx + 20, dy + 148, "Sistem RAM / Ağ   :", 0x00A8D8FF)
+        set r7: int32 = gfx.gfx_draw_uint(lx + 190, dy + 148, memory.mem_os_used_kb() / 1024, 0x00FFFFFF)
+        gfx.gfx_draw_text(r7 + 2, dy + 148, " MB / ", 0x00A8D8FF)
+        set r8: int32 = gfx.gfx_draw_uint(r7 + 2 + gfx.gfx_text_width(" MB / "), dy + 148, memory.mem_system_total_mb(), 0x00FFFFFF)
+        gfx.gfx_draw_text(r8 + 4, dy + 148, net.net_is_online() ? " MB  |  E1000 Çevrimiçi" : " MB  |  E1000 Çevrimdışı", 0x0088FFAA)
+
+        gfx.gfx_draw_text(lx + 20, dy + 172, "Çekirdek Sürümü   : AERO-OS v0.5 HD (100% Pure AERO Native x86_64)", 0x0098C8E8)
+
+        // Bottom Interactive Recovery Bar
+        set fy: int32 = dy + 220
+        gfx.gfx_rounded_rect(lx, fy, dw, 54, 10, 0x00003C84)
+        gfx.gfx_draw_bold(lx + 20, fy + 18, "[R] veya [ENTER] : Yeniden Başlat      |      [S] veya [ESC] : Bilgisayarı Kapat", 0x00FFFFFF)
+        gfx.gfx_present()
+    }
+
+    // Drain stale PS/2 bytes then wait cleanly for R/Enter (Reboot) or S/Esc (Shutdown)
+    while ps2.has_key() { set _d: uint8 = ps2.read_scancode() }
+    while true {
+        if ps2.has_key() {
+            set sc: uint8 = ps2.read_scancode()
+            // Scancode Set 1: R = 0x13, Enter = 0x1C, S = 0x1F, Esc = 0x01
+            if sc == 0x13 || sc == 0x1C {
+                os_restart()
+            }
+            if sc == 0x1F || sc == 0x01 {
+                os_shutdown()
+            }
+        }
+        cpu.pause()
+    }
+}
+
+// Called directly from the x86_64 Hardware IDT when a real CPU exception occurs!
+export fn panic_from_cpu(vec: uint64, err_code: uint64, rip: uint64, cr2: uint64) {
+    set stop: uint32 = 0x0000000E
+    if vec == 0       { stop = ERR_DIV_BY_ZERO }
+    else if vec == 6  { stop = ERR_INVALID_OP }
+    else if vec == 8  { stop = ERR_DOUBLE_FAULT }
+    else if vec == 13 { stop = ERR_GP_FAULT }
+    else if vec == 14 { stop = ERR_PAGE_FAULT }
+    else              { stop = (0x00000100 + (vec as uint32)) }
+    os_bsod(stop, err_code, rip, cr2)
+}

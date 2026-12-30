@@ -517,18 +517,33 @@ export fn net_http_get(url_ptr: uint64, url_len: uint64, out_buf: uint64, max_le
         if !net_probe_gateway() { return -1 }
     }
 
-    // Strip leading "http://"
+    // Strip leading "http://" (if user typed bare domain like "info.cern.ch", still works!)
     set s: uint64 = url_ptr
     set l: uint64 = url_len
-    if l > 7 && peek8(s) == 104 && peek8(s + 4) == 58 && peek8(s + 5) == 47 && peek8(s + 6) == 47 {
+    if l > 7 && peek8(s) == 104 && peek8(s + 1) == 116 && peek8(s + 2) == 116 && peek8(s + 3) == 112 && peek8(s + 4) == 58 && peek8(s + 5) == 47 && peek8(s + 6) == 47 {
         s = s + 7
         l = l - 7
     }
-    // Split host and path
+    // Split host[:port] and path
     set slash: uint64 = 0
     while slash < l && peek8(s + slash) != 47 { slash = slash + 1 }
     set host_ptr: uint64 = s
     set host_len: uint64 = slash
+    set dport: uint16 = 80
+    // Optional ":port" inside host segment (e.g., http://10.0.2.2:8000/app.ar)
+    set colon: uint64 = 0
+    while colon < host_len && peek8(host_ptr + colon) != 58 { colon = colon + 1 }
+    if colon < host_len {
+        set pval: uint32 = 0
+        set pi: uint64 = colon + 1
+        while pi < host_len {
+            set pc: byte = peek8(host_ptr + pi)
+            if pc >= 48 && pc <= 57 { pval = pval * 10 + ((pc - 48) as uint32) }
+            pi = pi + 1
+        }
+        if pval >= 1 && pval <= 65535 { dport = pval as uint16 }
+        host_len = colon
+    }
     if host_len == 0 { return -2 }
 
     set ip: uint32 = net_dns_resolve(host_ptr, host_len)
@@ -541,20 +556,20 @@ export fn net_http_get(url_ptr: uint64, url_len: uint64, out_buf: uint64, max_le
     set seq: uint32 = 0x10002000
     set ack: uint32 = 0
     // 1. TCP SYN
-    net_send_tcp(ip, sport, 80, seq, 0, 0x02, 0, 0)
+    net_send_tcp(ip, sport, dport, seq, 0, 0x02, 0, 0)
 
     set rx: uint64 = 0x139800
     set connected: bool = false
     set t: int32 = 0
     while t < 1500000 {
         set flen: uint64 = e1k_poll_rx(rx)
-        if flen >= 54 && rd_be16(rx + 12) == 0x0800 && peek8(rx + 23) == 6 {
+        if flen >= 54 && rd_be16(rx + 12) == 0x0800 && peek8(rx + 23) == 6 && rd_be32(rx + 26) == ip && rd_be16(rx + 34) == dport {
             if rd_be16(rx + 36) == sport {
                 set fl: byte = peek8(rx + 47)
                 if (fl & 0x12) == 0x12 { // SYN + ACK!
                     seq = seq + 1
                     ack = rd_be32(rx + 38) + 1
-                    net_send_tcp(ip, sport, 80, seq, ack, 0x10, 0, 0) // ACK
+                    net_send_tcp(ip, sport, dport, seq, ack, 0x10, 0, 0) // ACK
                     connected = true
                     break
                 }
@@ -579,11 +594,11 @@ export fn net_http_get(url_ptr: uint64, url_len: uint64, out_buf: uint64, max_le
     set g2l: uint64 = memory.kstrlen(g2)
     memory.kmemcpy(req + rpos, g2 as uint64, g2l); rpos = rpos + g2l
     memory.kmemcpy(req + rpos, host_ptr, host_len); rpos = rpos + host_len
-    set g3: string = "\r\nUser-Agent: AeroFox/1.0\r\nConnection: close\r\n\r\n"
+    set g3: string = "\r\nUser-Agent: Firefox/128.0 (AERO-OS x86_64)\r\nConnection: close\r\n\r\n"
     set g3l: uint64 = memory.kstrlen(g3)
     memory.kmemcpy(req + rpos, g3 as uint64, g3l); rpos = rpos + g3l
 
-    net_send_tcp(ip, sport, 80, seq, ack, 0x18, req, rpos) // PSH + ACK
+    net_send_tcp(ip, sport, dport, seq, ack, 0x18, req, rpos) // PSH + ACK
     seq = seq + (rpos as uint32)
 
     // 3. Receive HTTP response chunks into NET_HTTP_TMP (max 12 KiB)
@@ -591,7 +606,7 @@ export fn net_http_get(url_ptr: uint64, url_len: uint64, out_buf: uint64, max_le
     set idle: int32 = 0
     while idle < 1800000 && raw_len < 12000 {
         set flen: uint64 = e1k_poll_rx(rx)
-        if flen >= 54 && rd_be16(rx + 12) == 0x0800 && peek8(rx + 23) == 6 && rd_be32(rx + 26) == ip && rd_be16(rx + 34) == 80 && rd_be16(rx + 36) == sport {
+        if flen >= 54 && rd_be16(rx + 12) == 0x0800 && peek8(rx + 23) == 6 && rd_be32(rx + 26) == ip && rd_be16(rx + 34) == dport && rd_be16(rx + 36) == sport {
             set ip_ihl: uint64 = ((peek8(rx + 14) & 15) as uint64) * 4
             set ip_tot: uint64 = rd_be16(rx + 16) as uint64
             if ip_ihl >= 20 && 14 + ip_tot <= flen && ip_tot >= ip_ihl + 20 {
@@ -608,13 +623,13 @@ export fn net_http_get(url_ptr: uint64, url_len: uint64, out_buf: uint64, max_le
                         memory.kmemcpy(NET_HTTP_TMP + raw_len, rx + 14 + hdr_tot, take)
                         raw_len = raw_len + take
                         ack = ack + (dlen as uint32)
-                        net_send_tcp(ip, sport, 80, seq, ack, 0x10, 0, 0)
+                        net_send_tcp(ip, sport, dport, seq, ack, 0x10, 0, 0)
                         idle = 0
                     }
                 }
                 if (fl2 & 1) != 0 && rd_be32(rx + tcp_off + 4) == ack { // FIN in-order
                     ack = ack + 1
-                    net_send_tcp(ip, sport, 80, seq, ack, 0x11, 0, 0) // FIN + ACK
+                    net_send_tcp(ip, sport, dport, seq, ack, 0x11, 0, 0) // FIN + ACK
                     break
                 }
             }

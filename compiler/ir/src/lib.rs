@@ -2334,12 +2334,56 @@ impl IrLowerer {
                     return Ok((fb.fresh_vreg(), Type::Void));
                 }
                 "reboot" => {
+                    // 1. PS/2 Controller System Reset (0x64 <- 0xFE)
                     let p = fb.fresh_vreg();
                     let cmd = fb.fresh_vreg();
                     fb.emit(IrInst::ConstInt { dst: p, ty: Type::UInt16, value: 0x64 });
                     fb.emit(IrInst::ConstInt { dst: cmd, ty: Type::UInt8, value: 0xFE });
                     fb.emit(IrInst::PortOut { port: p, val: cmd, width_bits: 8 });
-                    fb.emit(IrInst::InlineAsm { template: "hlt".into() });
+                    // 2. PCI Reset Control Register fallback (0xCF9 <- 0x06)
+                    let p2 = fb.fresh_vreg();
+                    let cmd2 = fb.fresh_vreg();
+                    fb.emit(IrInst::ConstInt { dst: p2, ty: Type::UInt16, value: 0xCF9 });
+                    fb.emit(IrInst::ConstInt { dst: cmd2, ty: Type::UInt8, value: 0x06 });
+                    fb.emit(IrInst::PortOut { port: p2, val: cmd2, width_bits: 8 });
+                    fb.emit(IrInst::InlineAsm { template: "cli; hlt".into() });
+                    return Ok((fb.fresh_vreg(), Type::Void));
+                }
+                "shutdown" => {
+                    // Real Hardware ACPI Power-Off across VirtualBox, QEMU, Bochs & Cloud Hypervisor
+                    // VirtualBox ACPI PM1a_CNT (0x4004 <- 0x3400)
+                    let pv = fb.fresh_vreg();
+                    let vv = fb.fresh_vreg();
+                    fb.emit(IrInst::ConstInt { dst: pv, ty: Type::UInt16, value: 0x4004 });
+                    fb.emit(IrInst::ConstInt { dst: vv, ty: Type::UInt16, value: 0x3400 });
+                    fb.emit(IrInst::PortOut { port: pv, val: vv, width_bits: 16 });
+                    // QEMU isa-debug-exit / ACPI (0x604 <- 0x2000)
+                    let pq = fb.fresh_vreg();
+                    let vq = fb.fresh_vreg();
+                    fb.emit(IrInst::ConstInt { dst: pq, ty: Type::UInt16, value: 0x0604 });
+                    fb.emit(IrInst::ConstInt { dst: vq, ty: Type::UInt16, value: 0x2000 });
+                    fb.emit(IrInst::PortOut { port: pq, val: vq, width_bits: 16 });
+                    // Bochs / Older QEMU (0xB004 <- 0x2000)
+                    let pb = fb.fresh_vreg();
+                    let vb = fb.fresh_vreg();
+                    fb.emit(IrInst::ConstInt { dst: pb, ty: Type::UInt16, value: 0xB004 });
+                    fb.emit(IrInst::ConstInt { dst: vb, ty: Type::UInt16, value: 0x2000 });
+                    fb.emit(IrInst::PortOut { port: pb, val: vb, width_bits: 16 });
+                    // Cloud Hypervisor (0x600 <- 0x34)
+                    let pc = fb.fresh_vreg();
+                    let vc = fb.fresh_vreg();
+                    fb.emit(IrInst::ConstInt { dst: pc, ty: Type::UInt16, value: 0x0600 });
+                    fb.emit(IrInst::ConstInt { dst: vc, ty: Type::UInt8, value: 0x34 });
+                    fb.emit(IrInst::PortOut { port: pc, val: vc, width_bits: 8 });
+                    fb.emit(IrInst::InlineAsm { template: "cli; hlt".into() });
+                    return Ok((fb.fresh_vreg(), Type::Void));
+                }
+                "int3" => {
+                    fb.emit(IrInst::InlineAsm { template: "int3".into() });
+                    return Ok((fb.fresh_vreg(), Type::Void));
+                }
+                "ud2" => {
+                    fb.emit(IrInst::InlineAsm { template: "ud2".into() });
                     return Ok((fb.fresh_vreg(), Type::Void));
                 }
                 "rdtsc" => {

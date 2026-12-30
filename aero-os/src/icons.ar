@@ -1,0 +1,134 @@
+// ============================================================================
+// AERO-OS v0.5 HD — Smooth Anti-Aliased Vector-Style Frutiger Aero Icons
+// Zero blocky/pixelated squares! Soft shadows, rounded geometry, glass glares.
+// ============================================================================
+
+module gfx = connect("gfx.ar")
+
+// 1. Firefox Aero Icon: Ocean-Blue Glossy Globe + Sweeping Fiery Fox Wrap
+export fn icon_firefox(cx: int32, cy: int32, r: int32) {
+    // Soft ambient drop shadow
+    gfx.gfx_circle_glossy(cx + 2, cy + 3, r + 1, 0x00041422, 0x00041422)
+    // Outer fiery fox flame aura (sweeping orange-gold wrap)
+    gfx.gfx_circle_glossy(cx, cy, r, 0x00FFB228, 0x00CC2E06)
+    // Upper fox ear & tail flame accents
+    gfx.gfx_circle_glossy(cx - r / 2, cy - r / 2, r / 3 + 2, 0x00FFD048, 0x00E8580C)
+    gfx.gfx_circle_glossy(cx + r / 2, cy - r / 3, r / 3 + 1, 0x00FFAA22, 0x00D63A08)
+    // Deep ocean-blue glossy globe nestled inside the fox wrap
+    set gr: int32 = (r * 62) / 100
+    gfx.gfx_circle_glossy(cx + 2, cy + 1, gr, 0x0052DCFF, 0x000A44A8)
+    // Subtle emerald continent curves on the globe
+    gfx.gfx_circle_glossy(cx + 5, cy - 2, gr / 3, 0x003EE898, 0x000C8A68)
+    gfx.gfx_circle_glossy(cx - 1, cy + 4, gr / 4, 0x0044DC90, 0x000E7A58)
+    // Sweeping fiery fox tail curling smoothly across lower-left of globe
+    gfx.gfx_circle_glossy(cx - r / 3, cy + r / 3, r / 2, 0x00FF8E18, 0x00BE2404)
+    gfx.gfx_circle_glossy(cx + 1, cy + (r * 55) / 100, r / 3, 0x00FFAC2A, 0x00D84208)
+    // Bright golden tail tip + glossy upper glass specular shine
+    gfx.gfx_circle_glossy(cx + r / 3, cy + r / 3, r / 5 + 1, 0x00FFF090, 0x00FFA820)
+    gfx.gfx_alpha_rect(cx - r / 2, cy - (r * 75) / 100, r, 3, 0x00FFFFFF, 95)
+}
+
+// 2. Dosya Gezgini Icon: Layered Smooth Golden Frutiger Folder with Peeking Papers
+export fn icon_folder(x: int32, y: int32) {
+    // Soft drop shadow
+    gfx.gfx_alpha_rect(x + 20, y + 44, 52, 6, 0x00041220, 75)
+    // Back rounded folder body + curved top tab
+    gfx.gfx_rounded_grad(x + 20, y + 6, 22, 12, 4, 0x00F6C434, 0x00D69614)
+    gfx.gfx_rounded_grad(x + 18, y + 12, 54, 34, 6, 0x00EAB424, 0x00B8760A)
+    // Crisp white paper sheet peeking inside the folder with subtle text lines
+    gfx.gfx_rounded_rect(x + 24, y + 14, 42, 16, 3, 0x00F8FCFF)
+    gfx.gfx_fill_rect(x + 29, y + 18, 24, 2, 0x0078B8E0)
+    gfx.gfx_fill_rect(x + 29, y + 22, 30, 2, 0x00A4D0EC)
+    // Glossy translucent golden front flap
+    gfx.gfx_rounded_grad(x + 17, y + 21, 56, 26, 6, 0x00FFE874, 0x00D48E10)
+    // Top glass highlight reflection
+    gfx.gfx_alpha_rect(x + 21, y + 23, 48, 9, 0x00FFFFFF, 90)
+    gfx.gfx_fill_rect(x + 23, y + 22, 44, 1, 0x00FFFAD2)
+}
+
+// 3. Komut İstemi Icon: Smooth Rounded Obsidian Glass Terminal with Glowing Prompt
+export fn icon_terminal(x: int32, y: int32) {
+    // Soft shadow
+    gfx.gfx_alpha_rect(x + 20, y + 44, 52, 6, 0x0003101C, 80)
+    // Smooth dark obsidian rounded chassis
+    gfx.gfx_rounded_grad(x + 18, y + 8, 54, 39, 8, 0x001E3850, 0x0007131E)
+    // Top glass title bar strip
+    gfx.gfx_rounded_grad(x + 20, y + 10, 50, 10, 5, 0x00346A94, 0x00183A56)
+    // 3 tiny smooth colored status dots
+    gfx.gfx_circle_glossy(x + 26, y + 15, 2, 0x00FF7070, 0x00C82828)
+    gfx.gfx_circle_glossy(x + 33, y + 15, 2, 0x00FFD258, 0x00C88C14)
+    gfx.gfx_circle_glossy(x + 40, y + 15, 2, 0x0058F088, 0x00189840)
+    // Crisp glowing prompt ">_"
+    gfx.gfx_draw_bold(x + 26, y + 23, ">_", 0x0058FF92)
+    // Specular rim sheen
+    gfx.gfx_alpha_rect(x + 22, y + 10, 46, 5, 0x00FFFFFF, 55)
+}
+
+// 4. MP3 Çalar Icon: Glossy Aqua-Emerald Audio Disc + Crisp Play Triangle
+export fn icon_player(cx: int32, cy: int32) {
+    gfx.gfx_circle_glossy(cx + 2, cy + 3, 23, 0x00041422, 0x00041422)
+    gfx.gfx_circle_glossy(cx, cy, 22, 0x0046F688, 0x000A7696)
+    // Iridescent aqua inner ring
+    gfx.gfx_ring(cx, cy, 17, 13, 0x00C8FFFF)
+    gfx.gfx_circle_glossy(cx, cy, 11, 0x000E587A, 0x00083650)
+    // Smooth crisp white Play Triangle (center)
+    set r: int32 = 0
+    while r < 11 {
+        set span: int32 = r <= 5 ? (r * 2 + 1) : ((10 - r) * 2 + 1)
+        gfx.gfx_fill_rect(cx - 4, cy - 5 + r, span, 1, 0x00FFFFFF)
+        r = r + 1
+    }
+}
+
+// 5. AERO Studio IDE Icon: Smooth Sapphire Rounded Tile + Geometric Glowing Prism
+export fn icon_studio(x: int32, y: int32) {
+    gfx.gfx_alpha_rect(x + 20, y + 44, 52, 6, 0x00041220, 80)
+    gfx.gfx_rounded_grad(x + 18, y + 7, 54, 40, 9, 0x002AC4FF, 0x000A4498)
+    // Inner dark code-glass inset
+    gfx.gfx_rounded_grad(x + 23, y + 12, 44, 30, 6, 0x000A2848, 0x00061830)
+    // Crisp glowing "<A>" symbol
+    gfx.gfx_draw_bold(x + 30, y + 19, "<A>", 0x0078FF9E)
+    // Top glass highlight
+    gfx.gfx_alpha_rect(x + 23, y + 9, 44, 8, 0x00FFFFFF, 70)
+}
+
+// 6. Smooth Mini File-Type Icon inside Dosya Gezgini (replaces old blocky 14x14 squares!)
+export fn icon_mini_file(x: int32, y: int32, kind: uint8) {
+    // White rounded page silhouette
+    gfx.gfx_rounded_rect(x, y, 16, 19, 3, 0x00F4FAFF)
+    // Color-coded top ribbon by file kind
+    set ribbon: uint32 = 0x005898C8 // .txt
+    if kind == 4 { ribbon = 0x0018B834 }      // .aex executable (emerald)
+    else if kind == 1 { ribbon = 0x001E98EC } // .ar source (cyan)
+    else if kind == 2 { ribbon = 0x00FF8218 } // .html web (firefox orange)
+    else if kind == 5 { ribbon = 0x00B848E0 } // .mp3 audio (violet)
+    else if kind == 3 { ribbon = 0x00D89818 } // .cfg config (gold)
+    gfx.gfx_rounded_rect(x + 1, y + 1, 14, 5, 2, ribbon)
+    // Tiny neat document lines
+    gfx.gfx_fill_rect(x + 3, y + 9, 10, 1, 0x0088A8C0)
+    gfx.gfx_fill_rect(x + 3, y + 12, 8, 1, 0x0088A8C0)
+    gfx.gfx_fill_rect(x + 3, y + 15, 6, 1, 0x00A4C0D4)
+}
+
+// 7. Smooth Power / Restart / Stop Mini Emblems for Start Menu & BSOD
+export fn icon_power(cx: int32, cy: int32, r: int32, col: uint32) {
+    gfx.gfx_ring(cx, cy, r, r - 3, col)
+    gfx.gfx_fill_rect(cx - 2, cy - r - 1, 5, r, 0x00901818)
+    gfx.gfx_fill_rect(cx - 1, cy - r - 1, 3, r, col)
+}
+
+export fn icon_bsod_face(cx: int32, cy: int32) {
+    // Large smooth glossy sad-emblem circle for AERO-OS BSOD
+    gfx.gfx_circle_glossy(cx, cy, 38, 0x003498F8, 0x000A48A0)
+    gfx.gfx_ring(cx, cy, 38, 34, 0x00D8F2FF)
+    // Eyes
+    gfx.gfx_circle_glossy(cx - 12, cy - 10, 4, 0x00FFFFFF, 0x00D0ECFF)
+    gfx.gfx_circle_glossy(cx + 12, cy - 10, 4, 0x00FFFFFF, 0x00D0ECFF)
+    // Smooth curved sad frown arc
+    set dx: int32 = -15
+    while dx <= 15 {
+        set dy: int32 = 16 - (dx * dx) / 28
+        gfx.gfx_circle_fill(cx + dx, cy + dy, 2, 0x00FFFFFF)
+        dx = dx + 1
+    }
+}

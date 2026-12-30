@@ -300,6 +300,112 @@ export fn gfx_circle_fill(cx: int32, cy: int32, r: int32, col: uint32) {
     gfx_circle_glossy(cx, cy, r, col, col)
 }
 
+// Smooth Anti-Aliased Ring (for Power, Firefox, Audio Disc & BSOD emblems)
+export fn gfx_ring(cx: int32, cy: int32, r_out: int32, r_in: int32, col: uint32) {
+    set ro2: int32 = r_out * r_out
+    set ri2: int32 = r_in * r_in
+    set band_o: int32 = 2 * r_out + 1
+    set band_i: int32 = 2 * r_in + 1
+    set dy: int32 = 0 - r_out - 1
+    while dy <= r_out + 1 {
+        set dx: int32 = 0 - r_out - 1
+        while dx <= r_out + 1 {
+            set d2: int32 = dx * dx + dy * dy
+            if d2 <= ro2 + band_o && d2 >= ri2 - band_i {
+                set ao: uint32 = 255
+                if d2 > ro2 - band_o {
+                    set eo: int32 = (ro2 + band_o) - d2
+                    ao = ((eo * 255) / (2 * band_o)) as uint32
+                    if ao > 255 { ao = 255 }
+                }
+                set ai: uint32 = 255
+                if d2 < ri2 + band_i {
+                    set ei: int32 = d2 - (ri2 - band_i)
+                    ai = ((ei * 255) / (2 * band_i)) as uint32
+                    if ai > 255 { ai = 255 }
+                }
+                set a: uint32 = ao < ai ? ao : ai
+                if a > 0 { gfx_pixel_alpha(cx + dx, cy + dy, col, a) }
+            }
+            dx = dx + 1
+        }
+        dy = dy + 1
+    }
+}
+
+// Smooth Anti-Aliased Rounded Gradient Rectangle (ZERO blocky sharp corners!)
+export fn gfx_rounded_grad(x: int32, y: int32, rw: int32, rh: int32, r: int32, c_top: uint32, c_bot: uint32) {
+    if rw <= 0 || rh <= 0 { return }
+    set rr: int32 = r * r
+    set band: int32 = 2 * r + 1
+    set r0: int32 = ((c_top >> 16) & 255) as int32
+    set g0: int32 = ((c_top >> 8) & 255) as int32
+    set b0: int32 = (c_top & 255) as int32
+    set r1: int32 = ((c_bot >> 16) & 255) as int32
+    set g1: int32 = ((c_bot >> 8) & 255) as int32
+    set b1: int32 = (c_bot & 255) as int32
+
+    set py: int32 = 0
+    while py < rh {
+        set cr: uint32 = (r0 + ((r1 - r0) * py) / rh) as uint32
+        set cg: uint32 = (g0 + ((g1 - g0) * py) / rh) as uint32
+        set cb: uint32 = (b0 + ((b1 - b0) * py) / rh) as uint32
+        set col: uint32 = (cr << 16) | (cg << 8) | cb
+
+        if py >= r && py < rh - r {
+            gfx_fill_rect(x, y + py, rw, 1, col)
+        } else {
+            set cy: int32 = py < r ? (r - py) : (py - (rh - 1 - r))
+            set px: int32 = 0
+            while px < rw {
+                if px >= r && px < rw - r {
+                    gfx_pixel(x + px, y + py, col)
+                } else {
+                    set cx: int32 = px < r ? (r - px) : (px - (rw - 1 - r))
+                    set d2: int32 = cx * cx + cy * cy
+                    if d2 <= rr - band {
+                        gfx_pixel(x + px, y + py, col)
+                    } else if d2 <= rr + band {
+                        set edge: int32 = (rr + band) - d2
+                        set a: uint32 = ((edge * 255) / (2 * band)) as uint32
+                        if a > 255 { a = 255 }
+                        gfx_pixel_alpha(x + px, y + py, col, a)
+                    }
+                }
+                px = px + 1
+            }
+        }
+        py = py + 1
+    }
+}
+
+export fn gfx_rounded_rect(x: int32, y: int32, rw: int32, rh: int32, r: int32, col: uint32) {
+    gfx_rounded_grad(x, y, rw, rh, r, col, col)
+}
+
+export fn gfx_draw_hex32(x: int32, y: int32, val: uint32, col: uint32) -> int32 {
+    set cx: int32 = x
+    cx = cx + gfx_draw_char(cx, y, 48, col)
+    cx = cx + gfx_draw_char(cx, y, 120, col)
+    cx = gfx_draw_hex_byte(cx, y, ((val >> 24) & 255) as byte, col)
+    cx = gfx_draw_hex_byte(cx, y, ((val >> 16) & 255) as byte, col)
+    cx = gfx_draw_hex_byte(cx, y, ((val >> 8) & 255) as byte, col)
+    cx = gfx_draw_hex_byte(cx, y, (val & 255) as byte, col)
+    return cx
+}
+
+export fn gfx_draw_hex64(x: int32, y: int32, val: uint64, col: uint32) -> int32 {
+    set cx: int32 = x
+    cx = cx + gfx_draw_char(cx, y, 48, col)
+    cx = cx + gfx_draw_char(cx, y, 120, col)
+    set s: int32 = 56
+    while s >= 0 {
+        cx = gfx_draw_hex_byte(cx, y, ((val >> (s as uint64)) & 255) as byte, col)
+        s = s - 8
+    }
+    return cx
+}
+
 // ============================================================================
 // HD 512x288 (16:9) BILINEAR PHOTO WALLPAPER DECODER + LIVE ATAPI SWITCHER
 // ============================================================================

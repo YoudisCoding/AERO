@@ -17,17 +17,23 @@ module input = connect("input.ar")
 module ramfs = connect("ramfs.ar")
 module net = connect("net.ar")
 module audio = connect("audio.ar")
+module panic = connect("panic.ar")
 module shell = connect("aero_shell.ar")
 module wizard = connect("wizard.ar")
 module desktop = connect("desktop.ar")
 
 const STATE_BOOT_TSC: uint64 = 0x100010
 
+// Overrides weak IDT stub in bootloader -> real x86_64 CPU exceptions jump straight to BSOD!
+export fn aero_kernel_exception_trap(vec: uint64, err: uint64, rip: uint64, cr2: uint64) {
+    panic.panic_from_cpu(vec, err, rip, cr2)
+}
+
 kernel fn main() {
     cpu.cli()
     poke64(STATE_BOOT_TSC, cpu.rdtsc())
     serial.init()
-    serial.println("AERO-OS v0.3 Booting (64-bit, 8 MB Eco, E1000 Net, Native AEX)...")
+    serial.println("AERO-OS v0.5 HD Booting (64-bit, IDT BSOD, ACPI Power, E1000 Net, Native AEX)...")
 
     memory.mem_init()
     ramfs.fs_init()

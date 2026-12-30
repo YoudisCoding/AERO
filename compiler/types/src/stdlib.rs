@@ -13,7 +13,7 @@ pub fn lookup_std_fn(ns: &str, func: &str) -> Option<StdFnSig> {
     // Inline bare-metal CPU intrinsics (no external symbol)
     if ns == "cpu" {
         let sig = match func {
-            "hlt" | "cli" | "sti" | "nop" | "pause" | "io_wait" | "reboot" => Some(("", vec![], Type::Void)),
+            "hlt" | "cli" | "sti" | "nop" | "pause" | "io_wait" | "reboot" | "shutdown" | "int3" | "ud2" => Some(("", vec![], Type::Void)),
             "rdtsc" | "read_cr0" | "read_cr2" | "read_cr3" => Some(("", vec![], Type::UInt64)),
             "write_cr3" => Some(("", vec![Type::UInt64], Type::Void)),
             "out8" => Some(("", vec![Type::UInt16, Type::UInt8], Type::Void)),

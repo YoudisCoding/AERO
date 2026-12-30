@@ -114,7 +114,7 @@ All **26 standard library namespaces** (22 native runtime namespaces in `aero_ru
 - `crypto.uuid_v4() -> string`
 
 ## 23. `cpu` (Freestanding Bare-Metal x86_64 CPU & Port I/O)
-- `cpu.hlt()`, `cpu.cli()`, `cpu.sti()`, `cpu.nop()`, `cpu.pause()`, `cpu.io_wait()`, `cpu.reboot()`
+- `cpu.hlt()`, `cpu.cli()`, `cpu.sti()`, `cpu.nop()`, `cpu.pause()`, `cpu.io_wait()`, `cpu.reboot()`, `cpu.shutdown()`, `cpu.int3()`, `cpu.ud2()`
 - `cpu.rdtsc() -> uint64`, `cpu.read_cr0() -> uint64`, `cpu.read_cr2() -> uint64`, `cpu.read_cr3() -> uint64`, `cpu.write_cr3(pml4: uint64)`
 - `cpu.out8(port, val)`, `cpu.in8(port) -> uint8`, `cpu.out16(port, val)`, `cpu.in16(port) -> uint16`, `cpu.out32(port, val)`, `cpu.in32(port) -> uint32`
 
