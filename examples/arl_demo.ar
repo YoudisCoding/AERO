@@ -1,0 +1,7 @@
+use super_math
+
+fn main():
+    set a = super_math.kare(9)
+    set b = super_math.kup(4)
+    set c = super_math.faktoriyel(6)
+    print(!"9^2 = !a | 4^3 = !b | 6! = !c")

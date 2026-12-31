@@ -8,6 +8,7 @@ pub mod gpt;
 pub mod media_hw;
 pub mod modding;
 pub mod pe;
+pub mod security;
 pub mod ui;
 
 use std::ffi::{CStr, CString};

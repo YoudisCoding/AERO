@@ -1,0 +1,8 @@
+use esp32_robot.arh
+
+fn main():
+    print("PC'den ESP32 robot kontrol ediliyor...")
+    esp32_robot.set_led(1)
+    esp32_robot.kol_angle(135)
+    set tetik = esp32_robot.tick(12)
+    print(!"Tetiklenen donanim kurali: !tetik")

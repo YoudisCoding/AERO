@@ -83,6 +83,8 @@ pub struct ModuleConnectDecl {
 #[derive(Debug, Clone)]
 pub struct UseDecl {
     pub namespace: String,
+    pub explicit_ext: Option<String>,
+    pub allowed_caps: Vec<String>,
     pub span: Span,
 }
 

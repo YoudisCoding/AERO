@@ -8,8 +8,8 @@ Unicode True
 
 !define PRODUCT_NAME "AERO Native Compiler"
 !define PRODUCT_SHORT "AERO"
-!define PRODUCT_VERSION "0.5.0"
-!define VSIX_VERSION "0.5.1"
+!define PRODUCT_VERSION "0.6.0"
+!define VSIX_VERSION "0.6.0"
 !define PRODUCT_PUBLISHER "AERO Language Project"
 !define PRODUCT_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_SHORT}"
 
@@ -179,6 +179,13 @@ Section "AERO Studio (VS Code Eklentisi)" SecVSCode
   File "..\aero-studio\snippets\aero.json"
   File "..\aero-studio\snippets\arc.json"
 
+  SetOutPath "$INSTDIR\aero-studio\icons"
+  File "..\aero-studio\icons\aero-file.png"
+  File "..\aero-studio\icons\aero-icon-theme.json"
+
+  SetOutPath "$INSTDIR\aero-studio"
+  File "..\aero-studio\icon.png"
+
   SetOutPath "$INSTDIR"
 
   DetailPrint "VS Code algılanıyor ve AERO Studio kuruluyor (VS Code yoksa atlanır)..."
@@ -189,23 +196,55 @@ Section "AERO Studio (VS Code Eklentisi)" SecVSCode
 SectionEnd
 
 ; =============================================================================
-; SECTION 4: FILE ASSOCIATIONS (.ar & .arc) — OPTIONAL
+; SECTION 3B: AERO STUDIO IDE (STANDALONE CODE EDITOR)
 ; =============================================================================
-Section ".ar ve .arc Dosya Uzantılarını İlişkilendir" SecAssoc
-  DetailPrint ".ar ve .arc uzantıları HKCU üzerinde kaydediliyor..."
+Section "AERO Studio IDE (Ozel Kod Editoru)" SecIDE
+  DetailPrint "AERO Studio IDE dosyalari kopyalaniyor..."
+
+  SetOutPath "$INSTDIR\aero-ide"
+  File "..\aero-ide\server.js"
+  File "..\aero-ide\aero-studio.cmd"
+  File "..\aero-ide\aero-studio.ico"
+
+  SetOutPath "$INSTDIR\aero-ide\public"
+  File "..\aero-ide\public\*.html"
+  File "..\aero-ide\public\*.css"
+  File "..\aero-ide\public\*.js"
+
+  SetOutPath "$INSTDIR\aero-ide\public\icons"
+  File "..\aero-ide\public\icons\*.ico"
+
+  SetOutPath "$INSTDIR\aero-ide"
+  CreateShortCut "$DESKTOP\AERO Studio IDE.lnk" "$INSTDIR\aero-ide\aero-studio.cmd" "" "$INSTDIR\aero-ide\aero-studio.ico" 0 SW_SHOWMINIMIZED "" "AERO Studio IDE (.ar / .arl / .arh / .arc)"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
+; =============================================================================
+; SECTION 4: FILE ASSOCIATIONS (.ar, .arl, .arh & .arc) — OPTIONAL
+; =============================================================================
+Section ".ar, .arl, .arh ve .arc Dosya Uzantılarını İlişkilendir" SecAssoc
+  DetailPrint ".ar, .arl, .arh ve .arc uzantıları HKCU üzerinde kaydediliyor..."
 
   WriteRegStr HKCU "Software\Classes\.ar" "" "AERO.SourceFile"
   WriteRegStr HKCU "Software\Classes\AERO.SourceFile" "" "AERO Source File"
+  WriteRegStr HKCU "Software\Classes\.arl" "" "AERO.LibraryFile"
+  WriteRegStr HKCU "Software\Classes\AERO.LibraryFile" "" "AERO Open-Source Library"
+  WriteRegStr HKCU "Software\Classes\.arh" "" "AERO.HardwareFile"
+  WriteRegStr HKCU "Software\Classes\AERO.HardwareFile" "" "AERO Hardware Module"
   WriteRegStr HKCU "Software\Classes\.arc" "" "AERO.BuildConfig"
   WriteRegStr HKCU "Software\Classes\AERO.BuildConfig" "" "AERO Build Configuration"
 
   !ifdef HAS_OFFICIAL_ICON
     WriteRegStr HKCU "Software\Classes\AERO.SourceFile\DefaultIcon" "" "$INSTDIR\logo.ico,0"
+    WriteRegStr HKCU "Software\Classes\AERO.LibraryFile\DefaultIcon" "" "$INSTDIR\logo.ico,0"
+    WriteRegStr HKCU "Software\Classes\AERO.HardwareFile\DefaultIcon" "" "$INSTDIR\logo.ico,0"
     WriteRegStr HKCU "Software\Classes\AERO.BuildConfig\DefaultIcon" "" "$INSTDIR\logo.ico,0"
   !endif
 
   ${If} ${FileExists} "$LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe"
     WriteRegStr HKCU "Software\Classes\AERO.SourceFile\shell\open\command" "" '"$LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" "%1"'
+    WriteRegStr HKCU "Software\Classes\AERO.LibraryFile\shell\open\command" "" '"$LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" "%1"'
+    WriteRegStr HKCU "Software\Classes\AERO.HardwareFile\shell\open\command" "" '"$LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" "%1"'
     WriteRegStr HKCU "Software\Classes\AERO.BuildConfig\shell\open\command" "" '"$LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" "%1"'
   ${EndIf}
 
@@ -218,6 +257,7 @@ SectionEnd
 ; =============================================================================
 Section "Başlat Menüsü Kısayolları" SecStartMenu
   CreateDirectory "$SMPROGRAMS\${PRODUCT_SHORT}"
+  CreateShortCut "$SMPROGRAMS\${PRODUCT_SHORT}\AERO Studio IDE.lnk" "$INSTDIR\aero-ide\aero-studio.cmd" "" "$INSTDIR\aero-ide\aero-studio.ico" 0 SW_SHOWMINIMIZED
   CreateShortCut "$SMPROGRAMS\${PRODUCT_SHORT}\AERO Studio Kurulumu (VS Code).lnk" "$INSTDIR\aero-studio\install-aero-studio.bat"
   CreateShortCut "$SMPROGRAMS\${PRODUCT_SHORT}\AERO Yenilikler.lnk" "$INSTDIR\YENILIKLER.md"
   CreateShortCut "$SMPROGRAMS\${PRODUCT_SHORT}\AERO Kaldır.lnk" "$INSTDIR\Uninstall.exe"
@@ -226,20 +266,23 @@ SectionEnd
 ; --- Component Descriptions ---
 LangString DESC_SecCore ${LANG_TURKISH} "AERO native derleyici (aero.exe), LLVM x64 çalışma zamanı (aero_runtime.lib) ve resmi dokümantasyon."
 LangString DESC_SecPath ${LANG_TURKISH} "Herhangi bir terminalden doğrudan 'aero' komutunu çalıştırabilmek için kurulum klasörünü kullanıcı PATH'ine ekler."
-LangString DESC_SecVSCode ${LANG_TURKISH} "AERO Studio VS Code eklentisini (.vsix + kurulum .bat) kurar. VS Code kurulu değilse kurulumu engellemez."
-LangString DESC_SecAssoc ${LANG_TURKISH} ".ar ve .arc dosyalarını Windows gezgininde AERO dosyası olarak tanımlar ve VS Code ile ilişkilendirir."
+LangString DESC_SecVSCode ${LANG_TURKISH} "AERO Studio VS Code eklentisini (.vsix + resmi dosya ikonları) kurar. VS Code kurulu değilse atlar."
+LangString DESC_SecIDE ${LANG_TURKISH} "AERO için özel masaüstü kod editörü (AERO Studio IDE) ve masaüstü kısayolunu kurar."
+LangString DESC_SecAssoc ${LANG_TURKISH} ".ar, .arl, .arh ve .arc dosyalarını Windows gezgininde resmi AERO yusufçuk ikonuyla tanımlar."
 LangString DESC_SecStartMenu ${LANG_TURKISH} "Başlat Menüsüne AERO kısayollarını ekler."
 
 LangString DESC_SecCore ${LANG_ENGLISH} "AERO native compiler (aero.exe), LLVM x64 runtime library (aero_runtime.lib), and official documentation."
 LangString DESC_SecPath ${LANG_ENGLISH} "Adds AERO install folder to your User PATH so you can run 'aero' from any terminal."
-LangString DESC_SecVSCode ${LANG_ENGLISH} "Installs the AERO Studio VS Code extension (.vsix + install .bat). Never blocks installation if VS Code is absent."
-LangString DESC_SecAssoc ${LANG_ENGLISH} "Registers .ar and .arc file extensions in HKCU and associates them with VS Code when available."
+LangString DESC_SecVSCode ${LANG_ENGLISH} "Installs the AERO Studio VS Code extension (.vsix + official file icons). Never blocks if VS Code is absent."
+LangString DESC_SecIDE ${LANG_ENGLISH} "Installs the dedicated AERO Studio IDE code editor and Desktop shortcut."
+LangString DESC_SecAssoc ${LANG_ENGLISH} "Registers .ar, .arl, .arh, and .arc file extensions with the official AERO dragonfly icon."
 LangString DESC_SecStartMenu ${LANG_ENGLISH} "Creates Start Menu shortcuts for AERO."
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} $(DESC_SecCore)
   !insertmacro MUI_DESCRIPTION_TEXT ${SecPath} $(DESC_SecPath)
   !insertmacro MUI_DESCRIPTION_TEXT ${SecVSCode} $(DESC_SecVSCode)
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecIDE} $(DESC_SecIDE)
   !insertmacro MUI_DESCRIPTION_TEXT ${SecAssoc} $(DESC_SecAssoc)
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStartMenu} $(DESC_SecStartMenu)
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
@@ -261,16 +304,22 @@ Section "Uninstall"
 
   DetailPrint "Dosya ilişkilendirmeleri ve kayıt defteri temizleniyor..."
   DeleteRegKey HKCU "Software\Classes\.ar"
+  DeleteRegKey HKCU "Software\Classes\.arl"
+  DeleteRegKey HKCU "Software\Classes\.arh"
   DeleteRegKey HKCU "Software\Classes\.arc"
   DeleteRegKey HKCU "Software\Classes\AERO.SourceFile"
+  DeleteRegKey HKCU "Software\Classes\AERO.LibraryFile"
+  DeleteRegKey HKCU "Software\Classes\AERO.HardwareFile"
   DeleteRegKey HKCU "Software\Classes\AERO.BuildConfig"
   DeleteRegKey HKCU "Software\${PRODUCT_SHORT}"
   DeleteRegKey HKCU "${PRODUCT_UNINST_KEY}"
   System::Call 'shell32.dll::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 
   DetailPrint "Kısayollar ve kurulum dosyaları siliniyor..."
+  Delete "$DESKTOP\AERO Studio IDE.lnk"
   RMDir /r "$SMPROGRAMS\${PRODUCT_SHORT}"
   RMDir /r "$INSTDIR\aero-studio"
+  RMDir /r "$INSTDIR\aero-ide"
   RMDir /r "$INSTDIR\docs"
   Delete "$INSTDIR\aero.exe"
   Delete "$INSTDIR\aero_runtime.lib"

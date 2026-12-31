@@ -2,7 +2,7 @@
 setlocal EnableExtensions EnableDelayedExpansion
 
 chcp 65001 >nul 2>&1
-title AERO Studio - VS Code Extension Installer (v0.5.1)
+title AERO Studio - VS Code Extension Installer (v0.6.0)
 
 set "SILENT=0"
 if /I "%~1"=="--silent" set "SILENT=1"
@@ -10,7 +10,7 @@ if /I "%~1"=="/S" set "SILENT=1"
 
 set "EXT_DIR=%~dp0"
 set "EXT_ID=aero-lang.aero-studio"
-set "EXT_VERSION=0.5.1"
+set "EXT_VERSION=0.6.0"
 set "VSIX_FILE=%EXT_DIR%aero-studio-%EXT_VERSION%.vsix"
 set "TARGET_DIR=%USERPROFILE%\.vscode\extensions\%EXT_ID%-%EXT_VERSION%"
 
@@ -85,6 +85,7 @@ mkdir "%TARGET_DIR%" >nul 2>&1
 mkdir "%TARGET_DIR%\src" >nul 2>&1
 mkdir "%TARGET_DIR%\syntaxes" >nul 2>&1
 mkdir "%TARGET_DIR%\snippets" >nul 2>&1
+mkdir "%TARGET_DIR%\icons" >nul 2>&1
 
 echo [2/2] AERO Studio dosyalari kopyalaniyor...
 copy /y "%EXT_DIR%package.json" "%TARGET_DIR%\package.json" >nul || goto :COPY_ERR
@@ -98,6 +99,8 @@ copy /y "%EXT_DIR%syntaxes\arc.tmLanguage.json" "%TARGET_DIR%\syntaxes\arc.tmLan
 copy /y "%EXT_DIR%snippets\aero.json" "%TARGET_DIR%\snippets\aero.json" >nul || goto :COPY_ERR
 copy /y "%EXT_DIR%snippets\arc.json" "%TARGET_DIR%\snippets\arc.json" >nul || goto :COPY_ERR
 if exist "%EXT_DIR%icon.png" copy /y "%EXT_DIR%icon.png" "%TARGET_DIR%\icon.png" >nul
+if exist "%EXT_DIR%icons\aero-file.png" copy /y "%EXT_DIR%icons\aero-file.png" "%TARGET_DIR%\icons\aero-file.png" >nul
+if exist "%EXT_DIR%icons\aero-icon-theme.json" copy /y "%EXT_DIR%icons\aero-icon-theme.json" "%TARGET_DIR%\icons\aero-icon-theme.json" >nul
 
 echo.
 echo [OK] AERO Studio v%EXT_VERSION% basariyla kuruldu!

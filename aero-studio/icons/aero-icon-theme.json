@@ -1,0 +1,19 @@
+{
+  "iconDefinitions": {
+    "aero_dragonfly": {
+      "iconPath": "./aero-file.png"
+    }
+  },
+  "fileExtensions": {
+    "ar": "aero_dragonfly",
+    "arl": "aero_dragonfly",
+    "arh": "aero_dragonfly",
+    "arc": "aero_dragonfly"
+  },
+  "languageIds": {
+    "aero": "aero_dragonfly",
+    "aero-lib": "aero_dragonfly",
+    "aero-hw": "aero_dragonfly",
+    "aero-arc": "aero_dragonfly"
+  }
+}

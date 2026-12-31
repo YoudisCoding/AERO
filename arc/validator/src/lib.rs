@@ -372,7 +372,7 @@ pub fn validate_arc(doc: &ArcDocument, arc_file: &Path) -> Result<ValidatedArcCo
         None => ArcOptimization::Release,
     };
 
-    // Validate target (Windows x64 MSVC OR bare-metal x86_64 ELF for OS/ISO!)
+    // Validate target (Windows x64 MSVC, Linux x86_64 ELF, OR bare-metal x86_64 ELF for OS/ISO!)
     let default_target = if parsed_ft == Some(ArcFileType::Iso) {
         "x86_64-unknown-none-elf"
     } else {
@@ -380,13 +380,20 @@ pub fn validate_arc(doc: &ArcDocument, arc_file: &Path) -> Result<ValidatedArcCo
     };
     let parsed_target = match &target {
         Some((s, sp)) => {
-            if s != "x86_64-pc-windows-msvc" && s != "x86_64-unknown-none-elf" {
+            let supported = matches!(
+                s.as_str(),
+                "x86_64-pc-windows-msvc"
+                    | "x86_64-unknown-none-elf"
+                    | "x86_64-unknown-linux-musl"
+                    | "x86_64-unknown-linux-gnu"
+            );
+            if !supported {
                 bag.push(AeroError::new(
                     "E815",
                     ErrorCategory::Build,
                     sp.clone(),
                     format!("Target '{}' is not currently supported.", s),
-                    "Use \"x86_64-pc-windows-msvc\" (Windows EXE/DLL/SYS/OBJ) or \"x86_64-unknown-none-elf\" (Bootable OS ISO).",
+                    "Use \"x86_64-pc-windows-msvc\", \"x86_64-unknown-linux-musl\", \"x86_64-unknown-linux-gnu\", or \"x86_64-unknown-none-elf\".",
                 ));
             } else if parsed_ft == Some(ArcFileType::Iso) && s != "x86_64-unknown-none-elf" {
                 bag.push(AeroError::new(
@@ -455,7 +462,11 @@ pub fn validate_arc(doc: &ArcDocument, arc_file: &Path) -> Result<ValidatedArcCo
                         ArcFileType::Obj => "obj",
                         ArcFileType::Iso => "iso",
                     };
-                    if ext != expected_ext {
+                    let ext_ok = match ft {
+                        ArcFileType::Obj => ext == "obj" || ext == "o",
+                        _ => ext == expected_ext,
+                    };
+                    if !ext_ok {
                         bag.push(AeroError::new(
                             "E817",
                             ErrorCategory::Build,

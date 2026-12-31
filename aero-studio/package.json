@@ -1,8 +1,9 @@
 {
   "name": "aero-studio",
   "displayName": "AERO Studio — Official VS Code Extension",
-  "description": "Official v0.5.0 language intelligence: brace-free indentation syntax, !\"...\" string interpolation, one-click Run, live compiler diagnostics, full stdlib IntelliSense (memedit 11 types + Freeze + Who Writes, dark-mode Win32 UI, PE32+, modding, process, AI), and ARC build system.",
-  "version": "0.5.1",
+  "description": "Official v0.6.0 language intelligence: .ar, .arl (open-source capability-locked libraries), .arh (ESP32/GPU/OS hardware), .arc build configs, official AERO dragonfly file icons, brace-free syntax, !\"...\" interpolation, one-click Run, Auto-Fix, and live diagnostics.",
+  "version": "0.6.0",
+  "icon": "icon.png",
   "publisher": "aero-lang",
   "engines": {
     "vscode": "^1.85.0"
@@ -24,36 +25,73 @@
   ],
   "activationEvents": [
     "onLanguage:aero",
+    "onLanguage:aero-lib",
     "onLanguage:aero-arc",
     "onLanguage:aero-hw",
     "workspaceContains:**/*.arc",
-    "workspaceContains:**/*.ar"
+    "workspaceContains:**/*.ar",
+    "workspaceContains:**/*.arl",
+    "workspaceContains:**/*.arh"
   ],
   "main": "./src/extension.js",
   "contributes": {
+    "iconThemes": [
+      {
+        "id": "aero-dragonfly-icons",
+        "label": "AERO File Icons (Dragonfly)",
+        "path": "./icons/aero-icon-theme.json"
+      }
+    ],
     "languages": [
       {
         "id": "aero",
         "aliases": ["AERO", "aero"],
         "extensions": [".ar"],
+        "icon": {
+          "light": "./icons/aero-file.png",
+          "dark": "./icons/aero-file.png"
+        },
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "aero-lib",
+        "aliases": ["AERO Library", "arl"],
+        "extensions": [".arl"],
+        "icon": {
+          "light": "./icons/aero-file.png",
+          "dark": "./icons/aero-file.png"
+        },
         "configuration": "./language-configuration.json"
       },
       {
         "id": "aero-arc",
         "aliases": ["ARC", "AERO Build Config"],
         "extensions": [".arc"],
+        "icon": {
+          "light": "./icons/aero-file.png",
+          "dark": "./icons/aero-file.png"
+        },
         "configuration": "./arc-language-configuration.json"
       },
       {
         "id": "aero-hw",
-        "aliases": ["AERO Hardware Module (Reserved)"],
+        "aliases": ["AERO Hardware Module", "arh"],
         "extensions": [".arh"],
+        "icon": {
+          "light": "./icons/aero-file.png",
+          "dark": "./icons/aero-file.png"
+        },
         "configuration": "./language-configuration.json"
       }
     ],
     "grammars": [
       {
         "language": "aero",
+        "scopeName": "source.aero",
+        "path": "./syntaxes/aero.tmLanguage.json"
+      },
+      {
+        "language": "aero-lib",
         "scopeName": "source.aero",
         "path": "./syntaxes/aero.tmLanguage.json"
       },

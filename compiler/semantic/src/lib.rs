@@ -1,3 +1,6 @@
+pub mod arh;
+pub mod arl;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -318,17 +321,79 @@ impl SemanticAnalyzer {
             return existing_id.clone();
         }
 
-        let src = match fs::read_to_string(&canon) {
-            Ok(s) => s,
-            Err(e) => {
-                self.diagnostics.push(AeroError::new(
-                    "E306",
-                    ErrorCategory::Semantic,
-                    import_span.unwrap_or_else(|| Span::synthetic(path.display().to_string())),
-                    format!("Could not read AERO source file '{}': {}", path.display(), e),
-                    "Verify the file path exists (or configure 'include' in your .arc file).",
-                ));
-                return String::new();
+        let ext_lower = canon
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        let effective_src = if ext_lower == "arl" {
+            match arl::audit_arl_file(&canon) {
+                Ok(report) => {
+                    if !report.violations.is_empty() {
+                        for v in &report.violations {
+                            self.diagnostics.push(AeroError::new(
+                                "E392",
+                                ErrorCategory::Semantic,
+                                import_span.clone().unwrap_or_else(|| Span::synthetic(canon.display().to_string())),
+                                v.clone(),
+                                "Every .arl library must be open-source and honestly declare its capabilities via 'needs ...'.",
+                            ));
+                        }
+                        return String::new();
+                    }
+                    report.aero_source
+                }
+                Err(msg) => {
+                    self.diagnostics.push(AeroError::new(
+                        "E390",
+                        ErrorCategory::Semantic,
+                        import_span.clone().unwrap_or_else(|| Span::synthetic(canon.display().to_string())),
+                        msg,
+                        "Ensure the .arl file is valid UTF-8 open-source AERO library code.",
+                    ));
+                    return String::new();
+                }
+            }
+        } else if ext_lower == "arh" {
+            match fs::read_to_string(&canon) {
+                Ok(raw) => match arh::transpile_arh(&raw, is_entry) {
+                    Ok(info) => info.transpiled_aero,
+                    Err(msg) => {
+                        self.diagnostics.push(AeroError::new(
+                            "E490",
+                            ErrorCategory::Semantic,
+                            import_span.clone().unwrap_or_else(|| Span::synthetic(canon.display().to_string())),
+                            msg,
+                            "Check the .arh target ('esp32', 'gpu', or 'baremetal') and pin/when/port syntax.",
+                        ));
+                        return String::new();
+                    }
+                },
+                Err(e) => {
+                    self.diagnostics.push(AeroError::new(
+                        "E306",
+                        ErrorCategory::Semantic,
+                        import_span.clone().unwrap_or_else(|| Span::synthetic(path.display().to_string())),
+                        format!("Could not read AERO hardware file '{}': {}", path.display(), e),
+                        "Verify the .arh file path exists.",
+                    ));
+                    return String::new();
+                }
+            }
+        } else {
+            match fs::read_to_string(&canon) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.diagnostics.push(AeroError::new(
+                        "E306",
+                        ErrorCategory::Semantic,
+                        import_span.clone().unwrap_or_else(|| Span::synthetic(path.display().to_string())),
+                        format!("Could not read AERO source file '{}': {}", path.display(), e),
+                        "Verify the file path exists (or configure 'include' in your .arc file).",
+                    ));
+                    return String::new();
+                }
             }
         };
 
@@ -350,7 +415,7 @@ impl SemanticAnalyzer {
             .to_string()
             .trim_start_matches(r"\\?\")
             .to_string();
-        let toks = match Lexer::new(&file_label, &src).tokenize() {
+        let toks = match Lexer::new(&file_label, &effective_src).tokenize() {
             Ok(t) => t,
             Err(errs) => {
                 for err in errs {
@@ -394,19 +459,101 @@ impl SemanticAnalyzer {
                     aliases.insert(mc.alias.clone(), target_id);
                 }
                 Item::Use(u) => {
-                    if !is_known_std_namespace(&u.namespace) {
+                    if u.explicit_ext.is_none() && is_known_std_namespace(&u.namespace) {
+                        if u.namespace == "ui" {
+                            self.uses_ui = true;
+                        }
+                        uses.insert(u.namespace.clone());
+                    } else if let Some(ext_path) = arl::find_external_module(
+                        base_dir,
+                        &self.include_dirs,
+                        &u.namespace,
+                        u.explicit_ext.as_deref(),
+                    ) {
+                        let ext = ext_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.to_ascii_lowercase())
+                            .unwrap_or_default();
+                        if ext == "arl" {
+                            match arl::audit_arl_file(&ext_path) {
+                                Ok(report) => {
+                                    if !report.violations.is_empty() {
+                                        for v in &report.violations {
+                                            self.diagnostics.push(AeroError::new(
+                                                "E392",
+                                                ErrorCategory::Semantic,
+                                                u.span.clone(),
+                                                v.clone(),
+                                                "Fix or audit the .arl library before importing it.",
+                                            ));
+                                        }
+                                        continue;
+                                    }
+                                    // Verify explicit caller permission grants for non-empty capabilities
+                                    if !report.declared_caps.is_empty() {
+                                        let granted = arl::normalize_allowed_caps(&u.allowed_caps);
+                                        let grant_all = granted.iter().any(|g| g == "all");
+                                        let missing: Vec<String> = report
+                                            .declared_caps
+                                            .iter()
+                                            .filter(|req| !grant_all && !granted.iter().any(|g| g == *req))
+                                            .cloned()
+                                            .collect();
+                                        if !missing.is_empty() {
+                                            self.diagnostics.push(AeroError::new(
+                                                "E394",
+                                                ErrorCategory::Semantic,
+                                                u.span.clone(),
+                                                format!(
+                                                    "Library '{}.arl' requires explicit capability permission(s): [{}].",
+                                                    u.namespace,
+                                                    missing.join(", ")
+                                                ),
+                                                format!(
+                                                    "Grant permission explicitly: use {} [allow: {}]",
+                                                    u.namespace,
+                                                    report.declared_caps.join(", ")
+                                                ),
+                                            ));
+                                            continue;
+                                        }
+                                    }
+                                }
+                                Err(msg) => {
+                                    self.diagnostics.push(AeroError::new(
+                                        "E390",
+                                        ErrorCategory::Semantic,
+                                        u.span.clone(),
+                                        msg,
+                                        "Every .arl library must be open-source auditable AERO code.",
+                                    ));
+                                    continue;
+                                }
+                            }
+                        }
+                        let target_id =
+                            self.load_module_recursive(&ext_path, false, Some(u.span.clone()));
+                        if !target_id.is_empty() {
+                            aliases.insert(u.namespace.clone(), target_id);
+                        }
+                    } else {
                         self.diagnostics.push(AeroError::new(
                             "E308",
                             ErrorCategory::Semantic,
                             u.span.clone(),
-                            format!("Unknown standard library namespace '{}'.", u.namespace),
-                            "Valid namespaces: math, time, random, string, filesystem, system, ui, graphics, keyboard, mouse, network, audio, json, database, process, memory, hardware, thread, collections, debug, ai, crypto, modding, memedit, pe, cpu, vga, serial, ps2.",
+                            format!(
+                                "Unknown library or module '{}'. Not a standard module and no '{}.arl' or '{}.arh' found.",
+                                u.namespace, u.namespace, u.namespace
+                            ),
+                            format!(
+                                "Install '{}.arl' into '{}' (or place '{}.arh' next to your .ar file).",
+                                u.namespace,
+                                arl::default_arl_dir().display(),
+                                u.namespace
+                            ),
                         ));
                     }
-                    if u.namespace == "ui" {
-                        self.uses_ui = true;
-                    }
-                    uses.insert(u.namespace.clone());
                 }
                 _ => {}
             }
@@ -2252,6 +2399,8 @@ pub fn is_known_std_namespace(name: &str) -> bool {
             | "modding"
             | "memedit"
             | "pe"
+            | "security"
+            | "antivirus"
             | "cpu"
             | "vga"
             | "serial"

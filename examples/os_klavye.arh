@@ -1,0 +1,6 @@
+target baremetal
+
+# AERO-OS x86_64 Bare-Metal Donanim Surucusu (.arh)
+port klavye = in(0x60)
+port durum = in(0x64)
+mmio vga_ekran = 0xB8000

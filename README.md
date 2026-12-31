@@ -1,14 +1,22 @@
-# AERO — Advanced Engineering Runtime Environment (`v0.5.0`)
+<p align="center">
+  <img src="assets/branding/logo.png" width="170" alt="AERO Official Logo">
+</p>
+
+# AERO — Advanced Engineering Runtime Environment (`v0.6.0`)
 
 **Less Code. More Possibilities.**
 
-AERO, Rust ile geliştirilmiş ve **LLVM** (`x86_64-pc-windows-msvc`) tarafından güçlendirilen, **sıfır yorumlayıcılı (zero-interpreter), statik tipli, doğrudan yerel (native) makine kodu üreten** modern bir programlama dilidir.
+AERO, Rust ile geliştirilmiş ve **LLVM** (`x86_64-pc-windows-msvc` / `x86_64-unknown-linux-gnu`) tarafından güçlendirilen, **sıfır yorumlayıcılı (zero-interpreter), statik tipli, doğrudan yerel (native) makine kodu üreten** modern bir programlama dilidir.
 
-`.ar` kaynak kodlarını özel Lexer, Parser, AST, Generic Monomorphizer, Statik Tip Denetleyici, SSA AERO IR, Optimizer, LLVM IR / Native Backend ve `lld-link` üzerinden doğrudan gerçek **Windows PE32+ x64** ikili dosyalarına (`.exe`, `.dll`, `.sys`, `.obj` ve bootable `.iso`) derler.
+`.ar`, `.arl`, `.arh` ve `.arc` dosyalarını özel Lexer, Parser, AST, Generic Monomorphizer, Statik Tip Denetleyici, SSA AERO IR, Optimizer, LLVM Native Backend ve `lld-link` üzerinden doğrudan gerçek **Windows PE32+ x64** / **Linux ELF** ikili dosyalarına (`.exe`, `.dll`, `.sys`, `.obj`, bootable `.iso`) ve **ESP32 `.ino`** donanım koduna derler.
 
-> **Platform Durumu:**
-> - **Windows x64:** Tam destek (Kurulum EXE, Taşınabilir ZIP, AERO Studio VS Code Eklentisi) — **Releases** bölümünden indirebilirsiniz.
-> - **Linux x64:** Gelecek sürümde planlanmaktadır (mimari cross-platform genişlemeye uygundur).
+> **v0.6.0 Yenilikleri:**
+> - **Resmi AERO Logosu & Dosya İkonları:** `.ar`, `.arl`, `.arh` ve `.arc` dosyaları Windows Gezgini, VS Code ve AERO Studio IDE'de resmi yusufçuk ikonuyla görünür.
+> - **`.arl` (Açık Kaynak & İzin Kilitli Kütüphaneler):** `aero build-lib` ile SHA-256 mühürlü açık kaynak kütüphaneler `C:\AERO\Libraries` içine kurulur; gizli ağ/dosya erişimleri derleme zamanında (`E392`/`E394`) engellenir.
+> - **`.arh` (AERO Hardware Dili):** Tek syntax ile **ESP32** (`pin`, `when`, `aero hw export-esp32`), **GPU Compute** (`gpu loop`) ve **OS Bare-Metal** (`port`, `mmio`).
+> - **`aero fix` (Auto-Fix):** Eksik `fn`, `set`, `:`, `use`, `int(input(...))`, Luau/Python/JS alışkanlıklarını otomatik düzeltir.
+> - **`use antivirus`:** Yerleşik SHA-256, Shannon entropi, tehdit imzası tarama ve XOR karantina kütüphanesi.
+> - **[AERO Studio IDE](https://github.com/YoudisCoding/Aero-Studio):** AERO için özel kod editörü (`aero studio`) — canlı kırmızı/turuncu hata çizgileri, satır içi `Tab` kod tahmini, sürükle-bırak klasör açma, dahili terminal, `.arl` güvenlik kalkanı ve sanal ESP32 simülatörü!
 
 ---
 
@@ -16,12 +24,11 @@ AERO, Rust ile geliştirilmiş ve **LLVM** (`x86_64-pc-windows-msvc`) tarafında
 
 ### Seçenek 1: Hazır Kurulum (Önerilen)
 [Releases](../../releases) sayfasından indirin:
-1. **`AERO-0.5.0-Setup-x64.exe`** — Tek tıkla `aero.exe` derleyicisini, runtime kütüphanesini, `PATH` ayarını ve VS Code eklentisini kurar.
-2. **`aero-studio-0.5.1.vsix`** — En güncel **AERO Studio v0.5.1** VS Code eklentisi (otomatik girinti + derleyici doğrulamalı kod tahmini). Kurmak için:
+1. **`AERO-0.6.0-Setup-x64.exe`** — Tek tıkla `aero.exe v0.6.0`, `aero_runtime.lib`, **AERO Studio IDE**, `PATH` ayarı, `.ar/.arl/.arh/.arc` dosya ikonları ve VS Code eklentisini kurar.
+2. **`aero-studio-0.6.0.vsix`** — En güncel **AERO Studio v0.6.0** VS Code eklentisi (`.ar/.arl/.arh/.arc` resmi yusufçuk dosya ikonları + akıllı tamamlama). Kurmak için:
    ```powershell
-   code --install-extension aero-studio-0.5.1.vsix --force
+   code --install-extension aero-studio-0.6.0.vsix --force
    ```
-3. **`AERO-v0.5.0-windows-x64-portable.zip`** — Kurulumsuz taşınabilir paket (`aero.exe`, `aero_runtime.lib`, `aero-studio-0.5.1.vsix`).
 
 > **Gereksinim (Native Derleme için):** Sisteminizde **LLVM** (`clang.exe` + `lld-link.exe`) kurulu olmalıdır (`winget install LLVM.LLVM`).
 

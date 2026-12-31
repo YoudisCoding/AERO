@@ -1,0 +1,10 @@
+target esp32("COM3")
+
+# AERO Donanim Dili (.arh) — ESP32 Mekanik Devre (LED + Servo + Mesafe Sensoru)
+pin led = out(2)
+pin kol = servo(9)
+pin mesafe = sensor(12)
+
+when mesafe < 20:
+    led = ON
+    kol.angle(90)

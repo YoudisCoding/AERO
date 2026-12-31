@@ -1,0 +1,8 @@
+target gpu
+
+# AERO Donanim Dili (.arh) — GPU Paralel Hesaplama
+gpu fn topla_hizli(n: int) -> int:
+    set toplam = 0
+    gpu loop (100000) as i:
+        toplam = toplam + (i % 7)
+    return toplam

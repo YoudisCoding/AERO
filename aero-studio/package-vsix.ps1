@@ -66,6 +66,7 @@ $manifestXml = @"
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/icon.png" Addressable="true" />
   </Assets>
 </PackageManifest>
 "@
@@ -80,7 +81,9 @@ $filesToInclude = @(
     "syntaxes/aero.tmLanguage.json",
     "syntaxes/arc.tmLanguage.json",
     "snippets/aero.json",
-    "snippets/arc.json"
+    "snippets/arc.json",
+    "icons/aero-file.png",
+    "icons/aero-icon-theme.json"
 )
 
 # Include official logo if user has placed icon.png inside aero-studio

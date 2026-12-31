@@ -1,7 +1,26 @@
-# AERO v0.5.0 — Yenilikler & Sürüm Notları
+<p align="center">
+  <img src="assets/branding/logo.png" width="140" alt="AERO Logo">
+</p>
+
+# AERO v0.6.0 — Yenilikler & Sürüm Notları
 
 **AERO — Advanced Engineering Runtime Environment**  
 **Motto:** *Less Code. More Possibilities.*
+
+## v0.6.0 Yenilikleri
+
+- **Resmi AERO Logosu & Dosya İkonları:** `.ar`, `.arl`, `.arh` ve `.arc` dosyaları Windows Gezgini, VS Code eklentisi (`aero-studio-0.6.0.vsix`) ve AERO Studio IDE'de resmi yusufçuk ikonuyla temsil edilir.
+- **`.arl` (Zorunlu Açık Kaynak + İzin Kilitli Kütüphane Sistemi):**
+  - `aero build-lib <kutuphane.arl>` ile güvenlik denetimi + SHA-256 mühürleme + `C:\AERO\Libraries` kurulumu.
+  - `needs none` / `needs fs` / `use kutuphane [allow: fs]` ile beyan edilmemiş gizli ağ/dosya erişimleri derleme zamanında (`E390`–`E394`) engellenir.
+- **`.arh` (AERO Hardware Dili — ESP32 / GPU / OS Bare-Metal):**
+  - `target esp32("COM3")`, `pin`, `when ...:` olay bazlı devre kontrolü ve `aero hw export-esp32` ile gerçek ESP32 `.ino` yazılım çıktısı.
+  - `target gpu` (`gpu fn`, `gpu loop`) ve `target baremetal` (`port`, `mmio`).
+- **`aero fix` (Otomatik Hata Düzeltici):** `local`/`let`/`var` -> `set`, eksik `fn`, eksik `:`, `int(input(...))` -> `.to_int()`, eksik `use`, gereksiz `;` gibi hataları tek komutla düzeltir.
+- **`use antivirus`:** SHA-256, Shannon entropi, tehdit imzası tarama ve XOR karantina standart kütüphanesi.
+- **AERO Studio IDE (`aero studio`):** Özel masaüstü kod editörü (sürükle-bırak klasör açma, satır içi `Tab` kod tahmini, kırmızı/turuncu dalgalı hata çizgisi, dahili PowerShell terminali, `.arl` güvenlik kalkanı, sanal ESP32 simülatörü).
+
+---
 
 ## v0.5.0 Yenilikleri (Sadeleştirilmiş Sözdizimi)
 

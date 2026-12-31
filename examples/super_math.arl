@@ -1,0 +1,19 @@
+lib super_math
+version "1.0.0"
+author "AERO Official"
+needs none
+
+# Zorunlu acik kaynak, sifir izinli %100 guvenli AERO Kutuphanesi (.arl)
+export fn kare(x: int) -> int:
+    return x * x
+
+export fn kup(x: int) -> int:
+    return x * x * x
+
+export fn faktoriyel(n: int) -> int:
+    set sonuc = 1
+    set i = 1
+    while i <= n:
+        sonuc = sonuc * i
+        i = i + 1
+    return sonuc

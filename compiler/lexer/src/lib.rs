@@ -434,7 +434,9 @@ impl<'a> Lexer<'a> {
                 }
             }
 
-            if self.peek() == Some('/') && self.peek_next() == Some('/') {
+            if (self.peek() == Some('/') && self.peek_next() == Some('/'))
+                || self.peek() == Some('#')
+            {
                 while let Some(c) = self.advance() {
                     if c == '\n' {
                         break;

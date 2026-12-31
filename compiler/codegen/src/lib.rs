@@ -75,7 +75,8 @@ impl<'a> LlvmEmitter<'a> {
 
     fn emit_module(&mut self) {
         let is_elf = self.opts.output_kind == OutputKind::KernelIso
-            || self.opts.target_triple.contains("elf");
+            || self.opts.target_triple.contains("elf")
+            || self.opts.target_triple.contains("linux");
         let is_freestanding = matches!(
             self.opts.output_kind,
             OutputKind::KernelIso | OutputKind::SysDriver
@@ -186,7 +187,11 @@ impl<'a> LlvmEmitter<'a> {
     fn emit_function(&mut self, func: &IrFunction) {
         let linkage = if func.is_export && self.opts.output_kind == OutputKind::Dll {
             "define dllexport "
-        } else if func.is_export || func.is_kernel || func.is_driver {
+        } else if func.is_export
+            || func.is_kernel
+            || func.is_driver
+            || (self.opts.output_kind == OutputKind::ObjectOnly && func.link_name == "aero_user_main")
+        {
             "define dso_local "
         } else {
             "define internal "
@@ -1263,6 +1268,9 @@ pub fn compile_llvm_ir_to_object(
             cmd.arg("-ffreestanding")
                 .arg("-fno-stack-protector")
                 .arg("-mno-stack-arg-probe");
+        }
+        OutputKind::ObjectOnly if opts.target_triple.contains("linux") => {
+            cmd.arg("-fPIC");
         }
         _ => {}
     }

@@ -130,6 +130,11 @@ impl Type {
         if matches!(self, Type::Optional(_) | Type::Pointer(_)) && matches!(src, Type::Null) {
             return true;
         }
+        if matches!(self, Type::Pointer(inner) if **inner == Type::Void)
+            && matches!(src, Type::Function { .. } | Type::Pointer(_))
+        {
+            return true;
+        }
         if let Type::Optional(inner) = self {
             return inner.is_assignable_from(src);
         }

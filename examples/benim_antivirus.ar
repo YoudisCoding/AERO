@@ -1,0 +1,88 @@
+use antivirus
+
+fn menu_goster():
+    print("")
+    print("========================================")
+    print("      BENIM AERO ANTIVIRUSUM v1.0       ")
+    print("========================================")
+    print("1 - Tek Dosya Tara")
+    print("2 - Klasor Tara (Otomatik Tarama)")
+    print("3 - Sahte Test Virusu Olustur & Yakala")
+    print("4 - Karantina Kasasini Gor")
+    print("0 - Cikis")
+    print("========================================")
+
+fn tek_dosya_tara():
+    set yol = input("Taranacak dosya yolu: ")
+    set sonuc = antivirus.scan_file(yol)
+    set sha = antivirus.sha256_file(yol)
+    set ent = antivirus.entropy_file(yol)
+
+    print(!"SHA-256 : !sha")
+    print(!"Entropi : !ent / 8.0")
+
+    if sonuc == "CLEAN":
+        print("SONUC: TEMIZ! Tehdit bulunamadi.")
+    else:
+        print(!"TEHDIT BULUNDU: !sonuc")
+        set onay = input("Karantinaya alinsin mi? (e/h): ")
+        if onay == "e":
+            set qid = antivirus.quarantine(yol)
+            print(!"Dosya kilitlenip karantinaya alindi! ID: !qid")
+
+fn klasor_tara():
+    set klasor = input("Taranacak klasor (ornek: .): ")
+    print("Taraniyor...")
+    set tehditler = antivirus.scan_dir(klasor)
+    set taranan = antivirus.scanned_count()
+
+    print(!"Taranan dosya: !taranan | Bulunan tehdit: !tehditler")
+    if tehditler == 0:
+        print("Klasor tamamen TEMIZ!")
+    else:
+        loop (tehditler) as i:
+            set p = antivirus.finding_path(i)
+            set kural = antivirus.finding_rule(i)
+            set seviye = antivirus.finding_severity(i)
+            print(!"  [!seviye] !kural -> !p")
+
+fn eicar_testi():
+    antivirus.write_eicar_test("test_virus.tmp")
+    print("Zararsiz EICAR test virusu olusturuldu: test_virus.tmp")
+    set sonuc = antivirus.scan_file("test_virus.tmp")
+    print(!"Tarama sonucu: !sonuc")
+    if sonuc != "CLEAN":
+        set qid = antivirus.quarantine("test_virus.tmp")
+        print(!"Aninda yakalandi ve karantinaya kilitlendi! ID: !qid")
+
+fn karantina_gor():
+    set adet = antivirus.quarantine_count()
+    if adet == 0:
+        print("Karantina kasasi bos.")
+    else:
+        print(!"Karantinada !adet dosya var:")
+        loop (adet) as i:
+            print(antivirus.quarantine_entry(i))
+
+fn main():
+    set imzalar = antivirus.signature_count()
+    print(!"AERO Antivirus hazir! (!imzalar aktif tehdit imzasi yuklu)")
+
+    set calisiyor = true
+    while calisiyor:
+        menu_goster()
+        set secim = input("Secimin (0-4): ").to_int()
+
+        if secim == 1:
+            tek_dosya_tara()
+        elif secim == 2:
+            klasor_tara()
+        elif secim == 3:
+            eicar_testi()
+        elif secim == 4:
+            karantina_gor()
+        elif secim == 0:
+            print("Gule gule! Sistem guvende.")
+            calisiyor = false
+        else:
+            print("Gecersiz secim!")

@@ -1,0 +1,17 @@
+use antivirus
+
+fn main():
+    print("=== AERO Antivirus Native Test ===")
+    print(antivirus.signature_count())
+    set ok = antivirus.write_eicar_test("eicar_win_test.tmp")
+    print(ok)
+    set res = antivirus.scan_file("eicar_win_test.tmp")
+    print(res)
+    set sha = antivirus.sha256_file("eicar_win_test.tmp")
+    print(sha)
+    set ent = antivirus.entropy_file("eicar_win_test.tmp")
+    print(ent)
+    set qid = antivirus.quarantine("eicar_win_test.tmp")
+    print("Quarantined: " + qid)
+    set del_ok = antivirus.quarantine_delete(qid)
+    print(del_ok)

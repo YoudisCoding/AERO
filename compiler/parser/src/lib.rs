@@ -458,9 +458,46 @@ impl Parser {
         let span = self.expect(&TokenKind::Use, "Expected 'use'.")?.span;
         let mut uses = Vec::new();
         loop {
-            let (namespace, nspan) = self.expect_ident("Expected standard library namespace name.")?;
+            let (namespace, nspan) = self.expect_ident("Expected library or module name.")?;
+            // Optional explicit file extension: e.g. `use robot.arh` or `use super_math.arl`
+            let mut explicit_ext = None;
+            if self.match_kind(&TokenKind::Dot) {
+                let (ext, _) = self.expect_ident("Expected extension after '.' (e.g. 'arl' or 'arh').")?;
+                explicit_ext = Some(ext.to_ascii_lowercase());
+            }
+            // Optional capability grant: `use mylib [allow: fs, read("./assets/")]`
+            let mut allowed_caps = Vec::new();
+            if self.match_kind(&TokenKind::LBracket) {
+                // Accept optional `allow:` or `izin:` prefix
+                if let TokenKind::Ident(ref k) = self.peek().kind {
+                    if k.eq_ignore_ascii_case("allow") || k.eq_ignore_ascii_case("izin") {
+                        self.advance();
+                        self.match_kind(&TokenKind::Colon);
+                    }
+                }
+                while !self.check(&TokenKind::RBracket) && !self.is_eof() {
+                    let (cap_name, _) = self.expect_ident("Expected capability name inside [allow: ...].")?;
+                    let mut cap_entry = cap_name.to_ascii_lowercase();
+                    // Optional scoped path: e.g. read("./assets/")
+                    if self.match_kind(&TokenKind::LParen) {
+                        if let TokenKind::StringLit(ref s) = self.peek().kind {
+                            let scope = s.clone();
+                            self.advance();
+                            cap_entry = format!("{}({})", cap_entry, scope);
+                        }
+                        self.expect(&TokenKind::RParen, "Expected ')' after capability scope.")?;
+                    }
+                    allowed_caps.push(cap_entry);
+                    if !self.match_kind(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::RBracket, "Expected ']' after capability list.")?;
+            }
             uses.push(Item::Use(UseDecl {
                 namespace,
+                explicit_ext,
+                allowed_caps,
                 span: if uses.is_empty() { span.clone() } else { nspan },
             }));
             if !self.match_kind(&TokenKind::Comma) {
